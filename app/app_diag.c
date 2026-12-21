@@ -34,8 +34,13 @@ void app_probe_early_free_end(void) {
     }
 }
 
+int app_diag_enabled(void) {
+    return app_switch_on("BB_IOS_TEST") || app_switch_on("BB_IOS_DIAG");
+}
+
 /* After platform.c reserved the guest ranges (priority 101): the largest malloc left. */
 __attribute__((constructor(102))) static void largest_malloc(void) {
+    if (!app_diag_enabled()) return;
     size_t lo = 0, hi = (size_t)8 << 30;
     while (hi - lo > (1 << 20)) {
         const size_t mid = lo + (hi - lo) / 2;

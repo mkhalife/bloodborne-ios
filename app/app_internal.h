@@ -14,6 +14,7 @@ void app_attach_log(void);
 void app_drain_log(void);
 
 /* app_diag.c */
+int app_diag_enabled(void);
 void app_probe_early_free_end(void);
 void app_measure_room(AppRoom *room);
 void app_print_room(const char *when, const AppRoom *room);

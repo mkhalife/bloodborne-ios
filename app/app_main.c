@@ -368,14 +368,19 @@ static int start(const char *data_dir) {
 #endif
     printf("iOS PoC: Documents %s, recompiled library %s\n", documents,
            access(library, R_OK) ? "missing (interpreter only)" : library);
-    setenv("BB_LONG_FRAMES", "60", 0);
-    app_report_address_space();
+    if (app_diag_enabled()) {
+        /* Diagnostic setting only; kept outside defaults[] so normal launches skip it. */
+        setenv("BB_LONG_FRAMES", "60", 0);
+        app_report_address_space();
+    }
     if (app_switch_on("BB_IOS_GUARD_TEST")) app_guard_test();
     if (app_switch_on("BB_IOS_METAL_TEST")) bb_ios_metal_test((unsigned)strtoul(getenv("BB_IOS_METAL_TEST"), NULL, 10));
     if (app_switch_on("BB_IOS_FILE_TEST")) app_file_memory_test((unsigned)strtoul(getenv("BB_IOS_FILE_TEST"), NULL, 10));
     if (app_switch_on("BB_IOS_PROBE_ONLY")) for (;;) { SDL_PumpEvents(); SDL_Delay(100); }
-    pthread_t reporter;
-    if (!pthread_create(&reporter, NULL, app_address_space_report, NULL)) pthread_detach(reporter);
+    if (app_diag_enabled()) {
+        pthread_t reporter;
+        if (!pthread_create(&reporter, NULL, app_address_space_report, NULL)) pthread_detach(reporter);
+    }
     if (!app_switch_on("BB_IOS_CPU_ONLY")) {
         /* The probe on the main thread: it makes the window there and keeps pumping its events
          * (bbgpu_window_loop), as UIKit requires; the game runs on the probe's own thread. */
