@@ -3,6 +3,7 @@
  * scene turns under it, so the launcher's page is never seen sideways; the game's window then
  * opens over it at the landscape size, and SDL's window refuses portrait (SDL_HINT_ORIENTATIONS). */
 #import <UIKit/UIKit.h>
+#import <WebKit/WebKit.h>
 
 @interface BBLandscapeCover : UIViewController
 @end
@@ -18,10 +19,44 @@
 
 static UIWindow *cover;
 
+static UIWindowScene *active_scene(void) {
+    for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes) {
+        if ([candidate isKindOfClass:UIWindowScene.class] &&
+            candidate.activationState == UISceneActivationStateForegroundActive)
+            return (UIWindowScene *)candidate;
+    }
+    for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes) {
+        if ([candidate isKindOfClass:UIWindowScene.class]) return (UIWindowScene *)candidate;
+    }
+    return nil;
+}
+
+static CGRect scene_bounds(UIWindowScene *scene) {
+    if (!scene) return CGRectZero;
+    UIWindow *window = scene.windows.firstObject;
+    if (window && !CGRectIsEmpty(window.bounds)) return window.bounds;
+    if (@available(iOS 26.0, *)) {
+        CGRect bounds = scene.effectiveGeometry.coordinateSpace.bounds;
+        if (!CGRectIsEmpty(bounds)) return bounds;
+    }
+    return scene.coordinateSpace.bounds;
+}
+
+/* True on iPad-class and unfolded iPhone Duo displays (wide short side or near-square ratio). */
+int bb_ios_is_large_display(void) {
+    UIWindowScene *scene = active_scene();
+    CGRect bounds = scene_bounds(scene);
+    if (CGRectIsEmpty(bounds)) bounds = UIScreen.mainScreen.bounds;
+    const CGFloat short_side = MIN(bounds.size.width, bounds.size.height);
+    const CGFloat long_side = MAX(bounds.size.width, bounds.size.height);
+    const CGFloat ratio = short_side > 0 ? long_side / short_side : 16.0 / 9.0;
+    return short_side >= 600.0 || ratio < 1.65;
+}
+
 /* The launcher opens as the phone is held: an app that ended while the game had turned it to
  * landscape came back in landscape (the launcher allows every orientation, so nothing turned it
  * back). When its scene first becomes active, it turns to the device's orientation, portrait
- * unless the phone is held sideways. */
+ * unless the phone is held sideways (skip forcing portrait on unfolded Duo / iPad-class displays). */
 __attribute__((constructor)) static void follow_device_orientation(void) {
     static id observer;
     observer = [NSNotificationCenter.defaultCenter
@@ -31,12 +66,17 @@ __attribute__((constructor)) static void follow_device_orientation(void) {
                 usingBlock:^(NSNotification *note) {
                     [NSNotificationCenter.defaultCenter removeObserver:observer];
                     if (![note.object isKindOfClass:UIWindowScene.class]) return;
+                    UIWindowScene *scene = (UIWindowScene *)note.object;
+                    CGRect bounds = scene_bounds(scene);
+                    const CGFloat short_side = MIN(bounds.size.width, bounds.size.height);
+                    const CGFloat long_side = MAX(bounds.size.width, bounds.size.height);
+                    if (short_side >= 600.0 || (short_side > 0 && long_side / short_side < 1.65)) return;
                     UIDeviceOrientation device = UIDevice.currentDevice.orientation;
                     UIInterfaceOrientationMask mask =
                         device == UIDeviceOrientationLandscapeLeft    ? UIInterfaceOrientationMaskLandscapeRight
                         : device == UIDeviceOrientationLandscapeRight ? UIInterfaceOrientationMaskLandscapeLeft
                                                                       : UIInterfaceOrientationMaskPortrait;
-                    [(UIWindowScene *)note.object
+                    [scene
                         requestGeometryUpdateWithPreferences:[[UIWindowSceneGeometryPreferencesIOS alloc]
                                                                  initWithInterfaceOrientations:mask]
                                                 errorHandler:nil];
@@ -44,32 +84,52 @@ __attribute__((constructor)) static void follow_device_orientation(void) {
 }
 
 void bb_ios_landscape(void) {
-    UIWindowScene *scene = nil;
-    for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes)
-        if ([candidate isKindOfClass:UIWindowScene.class]) {
-            scene = (UIWindowScene *)candidate;
-            break;
-        }
+    UIWindowScene *scene = active_scene();
     if (!scene) return;
+    const int large = bb_ios_is_large_display();
     /* The launcher steps aside for the game: its web view stops loading and leaves its window, and
      * its windows lose their controllers and are hidden, so WebKit neither draws nor lays out while
      * the game starts (its regions in this process grew 256 -> 512 MiB during the game's start,
      * the room the game ran short of). The app ends with the game, so nothing is put back. */
     Class webViewClass = NSClassFromString(@"WKWebView");
+    unsigned torn_down = 0;
     for (UIWindow *window in scene.windows) {
         NSMutableArray<UIView *> *views = [NSMutableArray arrayWithObject:window];
         while (views.count) {
             UIView *view = views.lastObject;
             [views removeLastObject];
             if (webViewClass && [view isKindOfClass:webViewClass]) {
-                [view performSelector:@selector(stopLoading)];
-                [view removeFromSuperview];
+                WKWebView *wv = (WKWebView *)view;
+                [wv stopLoading];
+                WKUserContentController *ucc = wv.configuration.userContentController;
+                if ([ucc respondsToSelector:@selector(removeAllScriptMessageHandlers)]) {
+                    [ucc removeAllScriptMessageHandlers];
+                }
+                [ucc removeAllUserScripts];
+                wv.navigationDelegate = nil;
+                wv.UIDelegate = nil;
+                [wv loadHTMLString:@"" baseURL:nil];
+                [wv removeFromSuperview];
+                ++torn_down;
                 continue;
             }
             [views addObjectsFromArray:view.subviews];
         }
         window.rootViewController = nil;
         window.hidden = YES;
+    }
+    if (torn_down) printf("iOS PoC: tore down %u WKWebView(s)\n", torn_down);
+    if (large) {
+        /* Unfolded iPhone Duo / iPad-class display: keep the scene's native full-screen orientation
+         * without locking to landscape or waiting on a geometry update the windowing mode may refuse. */
+        UIViewController *controller = [UIViewController new];
+        controller.view.backgroundColor = UIColor.blackColor;
+        cover = [[UIWindow alloc] initWithWindowScene:scene];
+        cover.backgroundColor = UIColor.blackColor;
+        cover.rootViewController = controller;
+        [cover makeKeyAndVisible];
+        printf("iOS PoC: large display detected, keeping native orientation\n");
+        return;
     }
     BBLandscapeCover *controller = [BBLandscapeCover new];
     controller.view.backgroundColor = UIColor.blackColor;
@@ -78,24 +138,44 @@ void bb_ios_landscape(void) {
     cover.rootViewController = controller;
     [cover makeKeyAndVisible];
     [controller setNeedsUpdateOfSupportedInterfaceOrientations];
+    __block BOOL refused = NO;
     if (!UIInterfaceOrientationIsLandscape(scene.effectiveGeometry.interfaceOrientation)) {
         UIWindowSceneGeometryPreferencesIOS *landscape =
             [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape];
         [scene requestGeometryUpdateWithPreferences:landscape
                                        errorHandler:^(NSError *error) {
+                                           refused = YES;
                                            NSLog(@"Landscape: the rotation was refused: %@", error);
                                        }];
     }
-    /* The rotation finishes on the main run loop: at most a second. */
-    for (int i = 0; i < 100 && !UIInterfaceOrientationIsLandscape(scene.effectiveGeometry.interfaceOrientation); ++i)
+    /* The rotation finishes on the main run loop: at most a second, unless refused. */
+    for (int i = 0; i < 100 && !refused && !UIInterfaceOrientationIsLandscape(scene.effectiveGeometry.interfaceOrientation); ++i)
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
-    printf("iOS PoC: landscape %s\n", UIInterfaceOrientationIsLandscape(scene.effectiveGeometry.interfaceOrientation) ? "set" : "not set");
+    printf("iOS PoC: landscape %s\n", UIInterfaceOrientationIsLandscape(scene.effectiveGeometry.interfaceOrientation) ? "set" : (refused ? "refused" : "not set"));
 }
 
-/* The screen's size in pixels, landscape (wider than tall): the game's output takes its shape. */
+/* The screen's size in pixels, landscape (wider than tall): the game's output takes its shape.
+ * Reads the active UIWindowScene geometry and nativeScale so foldable displays (iPhone Duo) report
+ * their active inner/outer panel accurately, falling back to UIScreen.mainScreen.nativeBounds. */
 void bb_ios_screen_pixels(int *width, int *height) {
-    const CGRect bounds = UIScreen.mainScreen.nativeBounds;
-    const int a = (int)bounds.size.width, b = (int)bounds.size.height;
+    UIWindowScene *scene = active_scene();
+    CGRect bounds = scene_bounds(scene);
+    CGFloat scale = scene && scene.screen ? scene.screen.nativeScale : 0.0;
+    int a = 0, b = 0;
+    const char *source = "mainScreen";
+    if (!CGRectIsEmpty(bounds) && scale > 0.0) {
+        a = (int)llround(bounds.size.width * scale);
+        b = (int)llround(bounds.size.height * scale);
+        source = "windowScene";
+    } else {
+        const CGRect native = UIScreen.mainScreen.nativeBounds;
+        a = (int)llround(native.size.width);
+        b = (int)llround(native.size.height);
+        scale = UIScreen.mainScreen.nativeScale;
+    }
     *width = a > b ? a : b;
     *height = a > b ? b : a;
+    printf("iOS PoC: screen pixels %dx%d (source %s, bounds %.1fx%.1f, scale %.2f, aspect %.3f)\n",
+           *width, *height, source, bounds.size.width, bounds.size.height, scale,
+           *height > 0 ? (double)*width / *height : 0.0);
 }
