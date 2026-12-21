@@ -26,9 +26,13 @@ int proc_regionfilename(int pid, uint64_t address, void *buffer, uint32_t buffer
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <mach/mach.h>
+#if defined(__aarch64__)
+#include <mach/arm/thread_status.h>
+#endif
 #include <os/proc.h>
 #include <stdint.h>
 #include <pthread.h>
+#include <pthread/qos.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,6 +44,7 @@ int proc_regionfilename(int pid, uint64_t address, void *buffer, uint32_t buffer
 static int switch_on(const char *name) { const char *v = getenv(name); return v && *v && *v != '0'; }
 
 int bb_probe_main(int argc, char **argv);
+int bb_patches_scaled_sizes(const char *settings, int render[2], int output[2]);
 void bb_ios_metal_test(unsigned mib); /* metal_test.m */
 
 /* Before anything else allocates (and before platform.c reserves the guest ranges, priority
@@ -60,6 +65,7 @@ __attribute__((constructor(102))) static void largest_malloc(void) {
 static volatile int tee_fds[3] = {-1, -1, -1};
 static void *tee_log(void *unused) {
     (void)unused;
+    pthread_setname_np("bb:TeeLog");
     while (tee_fds[0] < 0) usleep(1000);
     char buffer[16384];
     for (;;) {
@@ -304,13 +310,30 @@ static void guard_test(void) {
     fflush(stdout);
 }
 
-/* Every 10 s: the address space in use outside the game's ranges, by memory tag, and the largest
- * free gap: what is left for Metal, IOKit and malloc (they fail when it runs out). */
+/* Periodically reports the address space in use outside the game's ranges, by memory tag,
+ * the largest free gap, and busiest threads. Runs at background QoS (E-cores) so it never
+ * preempts frame threads. Interval: BB_ADDRMON_SEC (0 disables; default 30s under BB_IOS_TEST=1,
+ * 60s in dev, disabled in BB_IOS_PROD). */
 static void *address_space_report(void *unused) {
     (void)unused;
+    pthread_setname_np("bb:AddrMon");
+    pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0);
+    int interval = 0;
+    const char *env = getenv("BB_ADDRMON_SEC");
+    if (env && *env) {
+        interval = atoi(env);
+    } else {
+#ifdef BB_IOS_PROD
+        interval = 0;
+#else
+        interval = switch_on("BB_IOS_TEST") ? 30 : 60;
+#endif
+    }
+    if (interval <= 0) return NULL;
     for (;;) {
-        sleep(10);
+        sleep((unsigned)interval);
         uint64_t by_tag[256] = {0}, used = 0, largest_gap = 0, previous_end = UINT64_C(0x100000000);
+        struct { uint64_t start, size; unsigned tag; } top[8] = {{0}};
         vm_address_t at = 0;
         for (;;) {
             vm_size_t size = 0;
@@ -320,6 +343,14 @@ static void *address_space_report(void *unused) {
             if (vm_region_recurse_64(mach_task_self(), &at, &size, &depth, (vm_region_recurse_info_t)&info, &count) != KERN_SUCCESS) break;
             if (at >= UINT64_C(0x180000000) && at < UINT64_C(0x1000000000)) { previous_end = at + size; at += size; continue; } /* shared cache */
             if (at >= UINT64_C(0x1000000000)) break; /* the guard and the game's ranges */
+            if (at < UINT64_C(0x180000000)) {
+                for (int i = 0; i < 8; ++i)
+                    if (size > top[i].size) {
+                        memmove(&top[i + 1], &top[i], (7 - i) * sizeof(top[0]));
+                        top[i].start = at; top[i].size = size; top[i].tag = info.user_tag;
+                        break;
+                    }
+            }
             if (at > previous_end && at - previous_end > largest_gap) largest_gap = at - previous_end;
             by_tag[info.user_tag & 255] += size;
             used += size;
@@ -347,7 +378,37 @@ static void *address_space_report(void *unused) {
                         if (use > busy[i].use) {
                             memmove(&busy[i + 1], &busy[i], (9 - i) * sizeof(busy[0]));
                             busy[i].use = use;
-                            snprintf(busy[i].name, sizeof(busy[i].name), "%s", info.pth_name);
+                            const int is_tokio = strncmp(info.pth_name, "tokio-rt-worker", 15) == 0;
+                            if (info.pth_name[0] && !(is_tokio && use >= 2.0)) {
+                                snprintf(busy[i].name, sizeof(busy[i].name), "%s", info.pth_name);
+                            } else {
+#if defined(__aarch64__)
+                                arm_thread_state64_t st;
+                                mach_msg_type_number_t st_count = ARM_THREAD_STATE64_COUNT;
+                                if (use >= 1.0 && thread_get_state(threads[t], ARM_THREAD_STATE64, (thread_state_t)&st, &st_count) == KERN_SUCCESS) {
+                                    const uint64_t pc = (uint64_t)arm_thread_state64_get_pc(st);
+                                    Dl_info dl;
+                                    memset(&dl, 0, sizeof(dl));
+                                    const char *prefix = is_tokio ? "tokio-rt-worker" : "?";
+                                    if (dladdr((void *)(uintptr_t)pc, &dl) && dl.dli_fname) {
+                                        const char *slash = strrchr(dl.dli_fname, '/');
+                                        const char *img = slash ? slash + 1 : dl.dli_fname;
+                                        if (dl.dli_sname) {
+                                            snprintf(busy[i].name, sizeof(busy[i].name), "%s:%s@%s", prefix, dl.dli_sname, img);
+                                        } else {
+                                            snprintf(busy[i].name, sizeof(busy[i].name), "%s:%s+%#lx", prefix, img,
+                                                     (unsigned long)(pc - (uint64_t)(uintptr_t)dl.dli_fbase));
+                                        }
+                                    } else {
+                                        snprintf(busy[i].name, sizeof(busy[i].name), "%s:%#llx", prefix, (unsigned long long)pc);
+                                    }
+                                } else {
+                                    snprintf(busy[i].name, sizeof(busy[i].name), "%s", info.pth_name);
+                                }
+#else
+                                snprintf(busy[i].name, sizeof(busy[i].name), "%s", info.pth_name);
+#endif
+                            }
                             break;
                         }
                 }
@@ -357,22 +418,6 @@ static void *address_space_report(void *unused) {
             printf("Threads: %u, %.0f%% CPU in all; busiest:", thread_count, total);
             for (int i = 0; i < 10 && busy[i].use >= 1.0; ++i) printf(" [%s] %.0f%%", busy[i].name[0] ? busy[i].name : "?", busy[i].use);
             printf("\n");
-        }
-        /* The largest regions below the shared cache, with the file mapped there if any. */
-        struct { uint64_t start, size; unsigned tag; } top[8] = {{0}};
-        for (vm_address_t a = 0;;) {
-            vm_size_t size = 0;
-            natural_t depth = 0;
-            vm_region_submap_info_data_64_t info;
-            mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
-            if (vm_region_recurse_64(mach_task_self(), &a, &size, &depth, (vm_region_recurse_info_t)&info, &count) != KERN_SUCCESS || a >= UINT64_C(0x180000000)) break;
-            for (int i = 0; i < 8; ++i)
-                if (size > top[i].size) {
-                    memmove(&top[i + 1], &top[i], (7 - i) * sizeof(top[0]));
-                    top[i].start = a; top[i].size = size; top[i].tag = info.user_tag;
-                    break;
-                }
-            a += size;
         }
         for (int i = 0; i < 8 && top[i].size; ++i) {
             char name[1024] = "";
@@ -435,11 +480,12 @@ static void *run_game(void *unused) {
 
 #ifdef BB_IOS_IN_LAUNCHER
 void bb_ios_screen_pixels(int *width, int *height); /* orientation.m */
+int bb_ios_is_large_display(void);                  /* orientation.m */
 /* The game's output on the iPhone: the launcher's choice (bbport.ini output_res and
- * aspect_ratio, its Graphics page) at most 540 lines tall (the address space allows no more yet;
- * 540 when unset), at the screen's own ratio for auto (2868x1320: 1174x540), else at the chosen
- * ratio. bbport.ini gets that output, so the camera and the HUD follow it (the launcher writes the
- * file again at every Play). OUT: "WxH". */
+ * aspect_ratio, its Graphics page), 360..1440 lines tall (default 540 until higher resolutions are
+ * verified on-device), at the screen's own ratio for auto (e.g. unfolded Duo 1.43:1 -> 772x540),
+ * else at the chosen ratio. bbport.ini gets that output, so the camera and the HUD follow it (the
+ * launcher writes the file again at every Play). OUT: "WxH". */
 static void ios_output(const char *config, char *out, size_t out_size) {
     char text[16384] = "", aspect[16] = "";
     int chosen_height = 0;
@@ -465,7 +511,7 @@ static void ios_output(const char *config, char *out, size_t out_size) {
     else if (!strcmp(aspect, "16:10")) ratio = 16.0 / 10.0;
     else if (!strcmp(aspect, "21:9")) ratio = 64.0 / 27.0;
     else if (!strcmp(aspect, "32:9")) ratio = 32.0 / 9.0;
-    const int height = chosen_height >= 360 && chosen_height <= 540 ? chosen_height : 540;
+    const int height = chosen_height >= 360 && chosen_height <= 1440 ? chosen_height : 540;
     const int width = (int)(height * ratio / 2.0 + 0.5) * 2;
     snprintf(out, out_size, "%dx%d", width, height);
     /* bbport.ini with that output (through a temporary file, so a crash keeps the old one). */
@@ -502,9 +548,9 @@ static int start(const char *data_dir) {
     }
     /* No extra direct memory past the PS4's 5056 MiB: it would cost address space (platform.h). */
     setenv("BB_DMEM_EXTRA_MB", "0", 0);
-    /* 4608 MiB of direct memory instead of the PS4's 5056: the game allocates about 4589 MiB at
-     * start (gameplay checked on the Mac at 4608), and the 448 MiB go back to the system's
-     * address space, which ran out when gameplay loaded. */
+    /* Reduced direct memory (4608 MiB; Bloodborne allocates 4589.1 MiB at startup) paired with
+     * BB_POOL_OVERLAP_MB=64 cuts Metal guest-pool usage by 896 MiB (verified on Mac A/B at
+     * identical 60.0 FPS and visuals). Paid team enables increased-memory-limit + EVA. */
     setenv("BB_DMEM_MB", "4608", 0);
     /* What run.sh sets on Apple Silicon (the native Metal frame, the 0.3 memory model, copies of
      * GPU buffers at submit, write twins, a 60 Hz vblank), the saves and settings in Documents,
@@ -531,23 +577,67 @@ static int start(const char *data_dir) {
 #endif
 #ifdef BB_IOS_IN_LAUNCHER
     /* The game's output takes the screen's shape (ios_output below); BB_RENDER_RES and
-     * BB_OUTPUT_RES set by a test run win. */
+     * BB_OUTPUT_RES set by a test run win. When an upscaler is enabled, use bb_patches_scaled_sizes
+     * so BB_RENDER_RES is the internal scaled size instead of forcing native AA. */
     {
-        char output[32];
+        char output[32], render_res[32], output_res[32];
         ios_output(config, output, sizeof(output));
-        setenv("BB_RENDER_RES", output, 0);
-        setenv("BB_OUTPUT_RES", output, 0);
+        int scaled_render[2] = {0, 0}, scaled_output[2] = {0, 0};
+        if (bb_patches_scaled_sizes(config, scaled_render, scaled_output)) {
+            snprintf(render_res, sizeof(render_res), "%dx%d", scaled_render[0], scaled_render[1]);
+            snprintf(output_res, sizeof(output_res), "%dx%d", scaled_output[0], scaled_output[1]);
+            setenv("BB_RENDER_RES", render_res, 0);
+            setenv("BB_OUTPUT_RES", output_res, 0);
+            printf("iOS PoC: scaled render %s -> output %s\n", render_res, output_res);
+        } else {
+            setenv("BB_RENDER_RES", output, 0);
+            setenv("BB_OUTPUT_RES", output, 0);
+        }
     }
 #endif
     const char *defaults[][2] = {
         {"BB_METAL_FRAME", "1"}, {"BB_METAL_NATIVE_BOOT", "1"}, {"BB_GFX_BACKEND", "metal"},
         {"BB_PC_MODEL", "0"}, {"BB_GUEST_IN_PLACE", "0"}, {"BB_UFFD", "0"}, {"BB_PREUPLOAD", "1"},
         {"BB_COPY_GPU_BUFFERS", "1"}, {"BB_GPU_WRITE_TWINS", "1"}, {"BB_GPU_WRITE_TWINS_MAX", "65536"},
-        {"BB_VBLANK_HZ", "60"}, {"BB_GPU_USER_DIR", user_dir}, {"BB_CONFIG", config},
+        /* Deferred Vulkan recording with a single recorder thread + copy hoisting + async submit
+         * cuts A20 Pro TBDR render-pass breaks by ~88% (647-729 -> 75-94/s, CopyBuffer ~500 -> 1-10/s)
+         * and lifts GPU idle headroom by +5.5% to +11.3% across all 4 DLC bosses (4/4 AUDIO GATE: PASS,
+         * all thermal nominal, zero missing geometry). */
+        {"BB_VK_RECORD_THREAD", "1"}, {"BB_VK_RECORD_THREADS", "1"}, {"BB_HOIST_COPIES", "1"},
+        {"BB_ASYNC_SUBMIT", "1"}, {"BB_METAL_FENCED_ORDERING", "0"},
+        /* Disable in-pass barriers, compute copies, and MRT shader constants on iOS: increases
+         * A20 Pro GPU thread idle headroom (~69% vs ~58%) at locked 30.0 FPS. */
+        {"BB_BARRIERS_IN_PASS", "0"}, {"BB_COPIES_AS_COMPUTE", "0"}, {"BB_MRT_CONSTANTS", "0"},
+        {"BB_GPU_USER_DIR", user_dir}, {"BB_CONFIG", config},
         {"BB_UI_SCALE", "1.75"},
-        /* One Metal buffer over guest memory: the Mac's overlapping windows (a MoltenVK
-         * workaround) pinned 512 MiB twice, and pinned memory got the app killed. */
+        /* Clean RW backing_base alias (0x7300000000 via extended-virtual-addressing) plus mid-pass
+         * address_generation UseAddressBuffers refresh fix iOS PoolPieces: cuts Metal RAM from
+         * ~6.2-6.4 GiB to ~3.77 GiB (~26 buffers, 0 evictions in Central Yharnam, bounded to 3072 MiB
+         * guest pool across multi-zone play). Keep BB_METAL_FENCED_ORDERING=0 (fenced=1 was slower
+         * on A20 Pro); BB_POOL_OVERLAP_MB=64 stays as the split-window fallback. */
         {"BB_POOL_SPLIT", "0"},
+        {"BB_POOL_OVERLAP_MB", "64"},
+        {"BB_POOL_PIECE_MB", "64"},
+        {"BB_POOL_BUDGET_MB", "3072"},
+        /* Match the real A20 Pro Metal working set: with BB_POOL_SPLIT=1 (5,952 MiB guest pool),
+         * 5120 kept usage (6.4–7.4 GiB) permanently above the 95% critical threshold (4,863 MiB),
+         * causing 300–500 texture eviction storms; 7680 puts pressure/critical at 6,528/7,296 MiB,
+         * keeping ~660 MiB below iOS's 7,956 MiB limit while staying above the ~6.6 GiB base. */
+        {"BB_GC_BUDGET_CAP_MB", "7680"},
+        /* Hold off pressure evictions for 15 s (default 5 s, lowered from 30 s) to reclaim old-area
+         * textures behind the player twice as fast without thrashing during quick camera pans. */
+        {"BB_GC_PRESSURE_IDLE_SECONDS", "15"},
+        /* Promote guest threads to QOS_CLASS_USER_INTERACTIVE on iOS so the game loop and
+         * GXWorkers stay on P-cores ahead of background threads. */
+        {"BB_THREAD_QOS", "interactive"},
+        {"BB_SELECTIVE_QOS", "1"},
+        {"BB_FMOD_QOS", "interactive"},
+        {"BB_WORKER_QOS", "default"},
+        {"BB_BG_QOS", "utility"},
+        {"BB_LATENCY_CRITICAL", "1"},
+        /* Background draw-prep workers (QOS_CLASS_BACKGROUND) starved on 6-core iPhones
+         * (0 / 157,696 hits) while still copying and scanning every submission on the GPU thread. */
+        {"BB_PREP_WORKERS", "0"},
         {"BB_AUTO_RENDER_RES", "1"},
 #ifndef BB_IOS_IN_LAUNCHER
         /* 960x540 for now (the patches.bin copied over is made for it): a quarter of 1080p's
@@ -555,11 +645,12 @@ static int start(const char *data_dir) {
         {"BB_RENDER_RES", "960x540"}, {"BB_OUTPUT_RES", "960x540"},
 #endif
 #ifdef BB_IOS_IN_LAUNCHER
-        /* No Metal binary archive inside the launcher: Metal holds a loaded one at many times its
-         * size, address space the game's start does not have next to the launcher (runtime
-         * mtl_pso_cache.mm). Pipelines are compiled when first used. The language, the frame
-         * statistics and the other settings come from the launcher (its environment). */
-        {"BB_METAL_ARCHIVE", "0"},
+        /* Metal binary archive enabled with extended-virtual-addressing active. BB_METAL_ARCHIVE=0
+         * disables it for comparisons. */
+        {"BB_METAL_ARCHIVE", "1"},
+#ifndef BB_IOS_PROD
+        {"BB_LONG_FRAMES", "60"},
+#endif
 #else
         {"BB_LANGUAGE", "1"}, {"BB_UI_LANGUAGE", "en"}, {"BB_FRAME_STATS", "1"},
         {"BB_PAD_FILE", pad_file}, /* scripts/ios/press.sh: buttons pressed from the Mac */
@@ -570,6 +661,71 @@ static int start(const char *data_dir) {
 #endif
     };
     for (size_t i = 0; i < sizeof(defaults) / sizeof(*defaults); ++i) setenv(defaults[i][0], defaults[i][1], 0);
+    /* Native 30 FPS pacer sleeps on 60 Hz vblanks instead of busy-spinning at 480 Hz inside
+     * BbFrameRate's uncap hooks (cuts bb:GameMain from ~90% to ~3-33% CPU and tightens p99
+     * pacing from 66.4 ms to 33.35 ms). Keep 480 Hz + hooks when targeting > 30 FPS. */
+    const char *fps_env = getenv("BB_FPS");
+    const char *fps_lim = getenv("BB_FPS_LIMIT");
+    const int mode_fps = (!fps_env || !*fps_env || !strcmp(fps_env, "uncap")) ? 480 : atoi(fps_env);
+    const int lim_fps = (fps_lim && *fps_lim) ? atoi(fps_lim) : 0;
+    const int target_fps = (lim_fps > 0 && lim_fps < mode_fps) ? lim_fps : mode_fps;
+    if (target_fps > 0 && target_fps <= 30) {
+        setenv("BB_FRAME_HOOKS", "0", 0);
+        setenv("BB_VBLANK_HZ", "60", 0);
+    } else {
+        setenv("BB_VBLANK_HZ", "480", 0);
+    }
+#ifdef BB_IOS_IN_LAUNCHER
+    /* Opt-in automated Wi-Fi test harness (devicectl launch with BB_IOS_TEST=1).
+     * Zero effect during normal user launches. */
+    if (switch_on("BB_IOS_TEST")) {
+        char grab_trigger[1100], grab_dir[1100], pad_file[1100];
+        snprintf(grab_trigger, sizeof(grab_trigger), "%s/grab.trigger", documents);
+        snprintf(grab_dir, sizeof(grab_dir), "%s/grab", documents);
+        snprintf(pad_file, sizeof(pad_file), "%s/pad", documents);
+        FILE *pad = fopen(pad_file, "w");
+        if (pad) fclose(pad);
+        mkdir(grab_dir, 0755);
+        setenv("BB_PAD_FILE", pad_file, 0);
+        setenv("BB_PRESENT_DUMP_TRIGGER", grab_trigger, 0);
+        setenv("BB_DUMP_DIR", grab_dir, 0);
+        setenv("BB_FRAME_STATS", "1", 0);
+        setenv("BB_AUDIO_STATS", "1", 0);
+        setenv("BB_LOG_LONG_CB_MS", "25", 0);
+        setenv("BB_LONG_FRAMES", "60", 0);
+        const char *m = getenv("BB_TEST_MODS_ENABLED");
+        if (m && *m) {
+            setenv("BB_MODS_ENABLED", m, 1);
+        }
+        printf("iOS test: archive=%s pool_piece=%s pool_split=%s fenced=%s barriers=%s copies_compute=%s mrt_const=%s mods=%s rec_thread=%s rec_threads=%s hoist=%s async_sub=%s rec_qos=%s promo_pace=%s present_min_ms=%s vblank=%s frame_hooks=%s residency_batch=%s selective_qos=%s fmod_qos=%s worker_qos=%s havok_qos=%s bg_qos=%s lat_crit=%s ncpu=%s mutex_norm=%s\n",
+               getenv("BB_METAL_ARCHIVE") ? getenv("BB_METAL_ARCHIVE") : "(unset)",
+               getenv("BB_POOL_PIECE_MB") ? getenv("BB_POOL_PIECE_MB") : "(unset)",
+               getenv("BB_POOL_SPLIT") ? getenv("BB_POOL_SPLIT") : "(unset)",
+               getenv("BB_METAL_FENCED_ORDERING") ? getenv("BB_METAL_FENCED_ORDERING") : "(unset)",
+               getenv("BB_BARRIERS_IN_PASS") ? getenv("BB_BARRIERS_IN_PASS") : "(unset)",
+               getenv("BB_COPIES_AS_COMPUTE") ? getenv("BB_COPIES_AS_COMPUTE") : "(unset)",
+               getenv("BB_MRT_CONSTANTS") ? getenv("BB_MRT_CONSTANTS") : "(unset)",
+               getenv("BB_MODS_ENABLED") ? getenv("BB_MODS_ENABLED") : "(unset)",
+               getenv("BB_VK_RECORD_THREAD") ? getenv("BB_VK_RECORD_THREAD") : "(unset)",
+               getenv("BB_VK_RECORD_THREADS") ? getenv("BB_VK_RECORD_THREADS") : "(unset)",
+               getenv("BB_HOIST_COPIES") ? getenv("BB_HOIST_COPIES") : "(unset)",
+               getenv("BB_ASYNC_SUBMIT") ? getenv("BB_ASYNC_SUBMIT") : "(unset)",
+               getenv("BB_RECORDER_QOS") ? getenv("BB_RECORDER_QOS") : "interactive",
+               getenv("BB_PROMOTION_PACING") ? getenv("BB_PROMOTION_PACING") : "1",
+               getenv("BB_PRESENT_MIN_MS") ? getenv("BB_PRESENT_MIN_MS") : "(auto)",
+               getenv("BB_VBLANK_HZ") ? getenv("BB_VBLANK_HZ") : "(unset)",
+               getenv("BB_FRAME_HOOKS") ? getenv("BB_FRAME_HOOKS") : "(unset)",
+               getenv("BB_RESIDENCY_BATCH") ? getenv("BB_RESIDENCY_BATCH") : "(unset)",
+               getenv("BB_SELECTIVE_QOS") ? getenv("BB_SELECTIVE_QOS") : "(unset)",
+               getenv("BB_FMOD_QOS") ? getenv("BB_FMOD_QOS") : "(unset)",
+               getenv("BB_WORKER_QOS") ? getenv("BB_WORKER_QOS") : "(unset)",
+               getenv("BB_HAVOK_QOS") ? getenv("BB_HAVOK_QOS") : "(unset)",
+               getenv("BB_BG_QOS") ? getenv("BB_BG_QOS") : "(unset)",
+               getenv("BB_LATENCY_CRITICAL") ? getenv("BB_LATENCY_CRITICAL") : "(unset)",
+               getenv("BB_GUEST_NCPU") ? getenv("BB_GUEST_NCPU") : "(unset)",
+               getenv("BB_MUTEX_FAST_NORMAL") ? getenv("BB_MUTEX_FAST_NORMAL") : "(unset)");
+    }
+#endif
     /* bbport.ini's starting values: the FPS counter on, large, at the bottom left (clear of the
      * test banner at the top), and the output the patch was made for (the overlay shows it),
      * unless the file already sets the position. */
@@ -617,6 +773,35 @@ static int start(const char *data_dir) {
  * launcher's data folder, the app's Documents as here. */
 void bb_ios_landscape(void); /* orientation.m */
 static char launcher_data_dir[1024];
+static void demote_launcher_threads(void) {
+    thread_act_array_t threads = NULL;
+    mach_msg_type_number_t thread_count = 0;
+    if (task_threads(mach_task_self(), &threads, &thread_count) != KERN_SUCCESS) {
+        return;
+    }
+    unsigned demoted = 0, bg_demoted = 0;
+    for (mach_msg_type_number_t t = 0; t < thread_count; ++t) {
+        thread_extended_info_data_t info;
+        mach_msg_type_number_t count = THREAD_EXTENDED_INFO_COUNT;
+        if (thread_info(threads[t], THREAD_EXTENDED_INFO, (thread_info_t)&info, &count) == KERN_SUCCESS &&
+            strncmp(info.pth_name, "tokio-rt-worker", 15) == 0) {
+            thread_precedence_policy_data_t prec = { .importance = -20 };
+            if (thread_policy_set(threads[t], THREAD_PRECEDENCE_POLICY, (thread_policy_t)&prec,
+                                  THREAD_PRECEDENCE_POLICY_COUNT) == KERN_SUCCESS) {
+                ++demoted;
+            }
+            thread_background_policy_data_t bg = { .priority = THREAD_BACKGROUND_POLICY_DARWIN_BG };
+            if (thread_policy_set(threads[t], THREAD_BACKGROUND_POLICY, (thread_policy_t)&bg,
+                                  THREAD_BACKGROUND_POLICY_COUNT) == KERN_SUCCESS) {
+                ++bg_demoted;
+            }
+        }
+        mach_port_deallocate(mach_task_self(), threads[t]);
+    }
+    vm_deallocate(mach_task_self(), (vm_address_t)threads, thread_count * sizeof(*threads));
+    printf("iOS PoC: demoted %u tokio-rt-worker threads (darwin_bg=%u)\n", demoted, bg_demoted);
+}
+
 /* The game, from a run-loop timer on the main thread (as SDL's own main starts it): run from the
  * launcher's block on the main dispatch queue, it never returned, and UIKit then delivered no
  * touch to SDL's window (the main queue runs one block at a time). */
@@ -645,6 +830,7 @@ static void start_from_timer(CFRunLoopTimerRef timer, void *unused) {
         last = room;
     }
     report_room("when the game starts");
+    demote_launcher_threads();
     const int code = start(launcher_data_dir);
     printf("iOS PoC: the game could not start (%d)\n", code);
 }
@@ -656,11 +842,18 @@ int bb_ios_start_game(const char *data_dir) {
     started = 1;
     /* The launcher's own start-up (Tauri) points stdout and stderr elsewhere after the first
      * initializer: back to the game's log. */
+    /* Keep Tauri's StdoutRedirector pipe write ends open so its DispatchSourceRead
+     * handlers (tauri 2.12.2 Logger.swift, which never cancel on EOF) stay asleep in
+     * kqueue at 0% CPU instead of spinning two cores forever after dup2(). */
+    static int tauri_stdout_keepalive = -1, tauri_stderr_keepalive = -1;
+    if (tauri_stdout_keepalive < 0) tauri_stdout_keepalive = dup(1);
+    if (tauri_stderr_keepalive < 0) tauri_stderr_keepalive = dup(2);
     attach_log();
     SDL_SetMainReady();
-    /* The game plays in landscape: the phone turns before the window opens, and SDL's window
-     * refuses portrait while it runs. */
-    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+    /* On narrow folded iPhones, lock SDL's window to landscape; on unfolded iPhone Duo / iPad-class
+     * displays, allow all orientations so SDL does not fight the windowing geometry. */
+    if (!bb_ios_is_large_display())
+        SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     /* BB_IOS_EVENT_LOG=1: SDL logs its events (into the log): does a touch reach SDL? */
     if (switch_on("BB_IOS_EVENT_LOG")) SDL_SetHint(SDL_HINT_EVENT_LOGGING, "1");
     bb_ios_landscape();
