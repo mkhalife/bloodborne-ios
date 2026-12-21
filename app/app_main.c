@@ -160,8 +160,14 @@ __attribute__((constructor(100))) static void measure_free_block(void) {
     /* The log first, before every other initializer: messages from those (libc++'s "terminating
      * due to ...") go to stderr. */
     const char *home = getenv("HOME");
-    char log[1100];
+    char log[1100], prev_log[1100];
     snprintf(log, sizeof(log), "%s/Documents/bb-ios.log", home ? home : ".");
+    snprintf(prev_log, sizeof(prev_log), "%s/Documents/bb-ios.prev.log", home ? home : ".");
+    /* Preserve a real gameplay session log when reopening the launcher (which only writes ~160 B). */
+    struct stat st;
+    if (stat(log, &st) == 0 && st.st_size > 1024) {
+        rename(log, prev_log);
+    }
     /* Into the log file and to the original console too (devicectl ... --console streams it). */
     log_fd = open(log, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
     console_fd = dup(2);
