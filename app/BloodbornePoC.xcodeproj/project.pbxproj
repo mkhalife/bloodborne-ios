@@ -7,12 +7,17 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		B0000000000000000000A005 /* app_log.c in Sources */ = {isa = PBXBuildFile; fileRef = B0000000000000000000F006 /* app_log.c */; };
+		B0000000000000000000A006 /* app_diag.c in Sources */ = {isa = PBXBuildFile; fileRef = B0000000000000000000F007 /* app_diag.c */; };
 		B0000000000000000000A001 /* app_main.c in Sources */ = {isa = PBXBuildFile; fileRef = B0000000000000000000F001 /* app_main.c */; };
 		B0000000000000000000A003 /* metal_test.m in Sources */ = {isa = PBXBuildFile; fileRef = B0000000000000000000F004 /* metal_test.m */; };
 		B0000000000000000000A004 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B0000000000000000000F005 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		B0000000000000000000F006 /* app_log.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = app_log.c; sourceTree = "<group>"; };
+		B0000000000000000000F007 /* app_diag.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = app_diag.c; sourceTree = "<group>"; };
+		B0000000000000000000F008 /* app_internal.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = app_internal.h; sourceTree = "<group>"; };
 		B0000000000000000000F001 /* app_main.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = app_main.c; sourceTree = "<group>"; };
 		B0000000000000000000F004 /* metal_test.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = metal_test.m; sourceTree = "<group>"; };
 		B0000000000000000000F003 /* BloodbornePoC.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BloodbornePoC.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -33,6 +38,9 @@
 		B0000000000000000000D001 = {
 			isa = PBXGroup;
 			children = (
+				B0000000000000000000F008 /* app_internal.h */,
+				B0000000000000000000F006 /* app_log.c */,
+				B0000000000000000000F007 /* app_diag.c */,
 				B0000000000000000000F001 /* app_main.c */,
 				B0000000000000000000F004 /* metal_test.m */,
 				B0000000000000000000F005 /* Assets.xcassets */,
@@ -130,6 +138,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B0000000000000000000A005 /* app_log.c in Sources */,
+				B0000000000000000000A006 /* app_diag.c in Sources */,
 				B0000000000000000000A001 /* app_main.c in Sources */,
 				B0000000000000000000A003 /* metal_test.m in Sources */,
 			);
