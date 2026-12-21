@@ -17,6 +17,7 @@
 #include <SDL3/SDL_main.h>
 
 #include <CoreFoundation/CoreFoundation.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <mach/mach.h>
@@ -158,6 +159,82 @@ static void ios_output(const char *config, char *out, size_t out_size) {
 }
 #endif
 
+/* What clear_cache_dir_r did: the files removed, and the failures that left something behind (a
+ * directory it could not read, a name it could not keep or remove, a directory nested too deep).
+ * Each leftover counts once: a directory that stays because something in it stayed adds nothing. */
+typedef struct { unsigned removed, left; } ClearCount;
+
+/* Removes everything under dir (not dir itself), depth first. Each directory's names are read in
+ * full before any is removed: readdir may skip entries when the directory changes under it. A dir
+ * that does not exist is already clear. */
+static void clear_cache_dir_r(const char *dir, int depth, ClearCount *count) {
+    DIR *d = opendir(dir);
+    if (!d) {
+        if (errno != ENOENT) ++count->left;
+        return;
+    }
+    size_t n = 0, cap = 0;
+    char **names = NULL;
+    errno = 0;
+    for (struct dirent *e; (e = readdir(d)); errno = 0) {
+        if (e->d_name[0] == '.' && (!e->d_name[1] || (e->d_name[1] == '.' && !e->d_name[2]))) continue;
+        if (n == cap) {
+            const size_t grown = cap ? cap * 2 : 64;
+            char **more = realloc(names, grown * sizeof(*names));
+            if (!more) { ++count->left; continue; }
+            names = more;
+            cap = grown;
+        }
+        if (!(names[n] = strdup(e->d_name))) { ++count->left; continue; }
+        ++n;
+    }
+    if (errno) ++count->left; /* a read error: entries after it were not seen */
+    closedir(d);
+    for (size_t i = 0; i < n; ++i) {
+        char path[1400];
+        if ((size_t)snprintf(path, sizeof(path), "%s/%s", dir, names[i]) >= sizeof(path)) {
+            ++count->left;
+        } else {
+            struct stat st;
+            if (lstat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
+                const unsigned left_before = count->left;
+                if (depth < 16) clear_cache_dir_r(path, depth + 1, count);
+                if (rmdir(path) != 0 && count->left == left_before) ++count->left;
+            } else if (unlink(path) == 0) {
+                ++count->removed;
+            } else {
+                ++count->left;
+            }
+        }
+        free(names[i]);
+    }
+    free(names);
+}
+
+static void clear_cache_dir(const char *dir) {
+    ClearCount count = {0, 0};
+    clear_cache_dir_r(dir, 0, &count);
+    if (count.left)
+        printf("iOS PoC: cleared %u cached files in %s; %u entries could not be removed\n", count.removed, dir, count.left);
+    else
+        printf("iOS PoC: cleared %u cached files in %s\n", count.removed, dir);
+}
+
+/* Sets up the empty pad file (press.sh), grab trigger path, and grab directory (grab.sh). */
+static void setup_test_io(const char *data_dir, int clear_grab) {
+    char grab_trigger[1100], grab_dir[1100], pad_file[1100];
+    snprintf(grab_trigger, sizeof(grab_trigger), "%s/grab.trigger", data_dir);
+    snprintf(grab_dir, sizeof(grab_dir), "%s/grab", data_dir);
+    snprintf(pad_file, sizeof(pad_file), "%s/pad", data_dir);
+    FILE *pad = fopen(pad_file, "w"); /* empty: nothing held */
+    if (pad) fclose(pad);
+    mkdir(grab_dir, 0755);
+    if (clear_grab) clear_cache_dir(grab_dir);
+    setenv("BB_PAD_FILE", pad_file, 0);
+    setenv("BB_PRESENT_DUMP_TRIGGER", grab_trigger, 0);
+    setenv("BB_DUMP_DIR", grab_dir, 0);
+}
+
 /* Sets up and runs the game; returns only if it could not start (as main's exit code). */
 static int start(const char *data_dir) {
     snprintf(documents, sizeof(documents), "%s", data_dir);
@@ -186,16 +263,7 @@ static int start(const char *data_dir) {
 #ifndef BB_IOS_IN_LAUNCHER
     /* The proof of concept's test hooks; the launcher's game has none (a test run of it passes
      * BB_TEST_TITLE and BB_TEST_DETAIL itself, for the banner). */
-    char grab_trigger[1100], grab_dir[1100], pad_file[1100];
-    snprintf(grab_trigger, sizeof(grab_trigger), "%s/grab.trigger", documents);
-    snprintf(grab_dir, sizeof(grab_dir), "%s/grab", documents);
-    snprintf(pad_file, sizeof(pad_file), "%s/pad", documents);
-    FILE *pad = fopen(pad_file, "w"); /* empty: nothing held */
-    if (pad) fclose(pad);
-    mkdir(grab_dir, 0755);
-    setenv("BB_PAD_FILE", pad_file, 0);
-    setenv("BB_PRESENT_DUMP_TRIGGER", grab_trigger, 0);
-    setenv("BB_DUMP_DIR", grab_dir, 0);
+    setup_test_io(documents, 0);
     char clock_file[1100];
     snprintf(clock_file, sizeof(clock_file), "%s/test.clock", documents);
     FILE *clock_out = fopen(clock_file, "w"); /* empty: the banner counts up until trial.sh sets the end */
@@ -298,22 +366,46 @@ static int start(const char *data_dir) {
     /* Opt-in automated Wi-Fi test harness (devicectl launch with BB_IOS_TEST=1).
      * Zero effect during normal user launches. */
     if (app_switch_on("BB_IOS_TEST")) {
-        char grab_trigger[1100], grab_dir[1100], pad_file[1100];
-        snprintf(grab_trigger, sizeof(grab_trigger), "%s/grab.trigger", documents);
-        snprintf(grab_dir, sizeof(grab_dir), "%s/grab", documents);
-        snprintf(pad_file, sizeof(pad_file), "%s/pad", documents);
-        FILE *pad = fopen(pad_file, "w");
-        if (pad) fclose(pad);
-        mkdir(grab_dir, 0755);
-        setenv("BB_PAD_FILE", pad_file, 0);
-        setenv("BB_PRESENT_DUMP_TRIGGER", grab_trigger, 0);
-        setenv("BB_DUMP_DIR", grab_dir, 0);
+        setup_test_io(documents, 1);
         setenv("BB_FRAME_STATS", "1", 0);
         setenv("BB_AUDIO_STATS", "1", 0);
         setenv("BB_LOG_LONG_CB_MS", "25", 0);
         const char *m = getenv("BB_TEST_MODS_ENABLED");
         if (m && *m) {
             setenv("BB_MODS_ENABLED", m, 1);
+        }
+        if (app_switch_on("BB_IOS_CLEAR_CACHE")) {
+            char cache_dir[1200], mtl_dir[1300];
+            snprintf(cache_dir, sizeof(cache_dir), "%s/cache", user_dir);
+            /* The CUSA*-arm64-srt entries (up to 16; more are reported), named before any is removed. */
+            DIR *cd = opendir(cache_dir);
+            if (cd) {
+                char srt_names[16][256];
+                unsigned srt_n = 0, srt_more = 0;
+                errno = 0;
+                for (struct dirent *e; (e = readdir(cd)); errno = 0) {
+                    if (strncmp(e->d_name, "CUSA", 4) != 0 || !strstr(e->d_name, "-arm64-srt")) continue;
+                    if (srt_n < 16) snprintf(srt_names[srt_n++], sizeof(srt_names[0]), "%s", e->d_name);
+                    else ++srt_more;
+                }
+                if (errno) printf("iOS PoC: could not read all of %s (%s)\n", cache_dir, strerror(errno));
+                closedir(cd);
+                for (unsigned i = 0; i < srt_n; ++i) {
+                    char srt_path[1400];
+                    if ((size_t)snprintf(srt_path, sizeof(srt_path), "%s/%s", cache_dir, srt_names[i]) >= sizeof(srt_path)) {
+                        printf("iOS PoC: could not remove %s/%s (path too long)\n", cache_dir, srt_names[i]);
+                        continue;
+                    }
+                    struct stat st;
+                    if (lstat(srt_path, &st) == 0 && S_ISDIR(st.st_mode)) clear_cache_dir(srt_path);
+                    else if (unlink(srt_path) != 0) printf("iOS PoC: could not remove %s (%s)\n", srt_path, strerror(errno));
+                }
+                if (srt_more) printf("iOS PoC: %u more CUSA*-arm64-srt caches left in %s\n", srt_more, cache_dir);
+            } else if (errno != ENOENT) {
+                printf("iOS PoC: could not read %s (%s)\n", cache_dir, strerror(errno));
+            }
+            snprintf(mtl_dir, sizeof(mtl_dir), "%s/metal-shadow", cache_dir);
+            clear_cache_dir(mtl_dir);
         }
         static const struct { const char *label, *env, *fallback; } test_vars[] = {
             {"archive", "BB_METAL_ARCHIVE", "(unset)"},
