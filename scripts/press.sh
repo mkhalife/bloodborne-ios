@@ -6,7 +6,9 @@
 set -euo pipefail
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
 : "${BB_IOS_DEVICE:?the iPhone UDID}"
-app=${BB_IOS_APP:-io.github.pablovsouza.bloodborne-poc}
+# BB_IOS_APP: the app a calling script names (ios_probe_run.sh: the launcher); else the game app,
+# as trial.sh and bisect.sh pick it (BB_IOS_BUNDLE, default io.github.pablovsouza.bloodborne-poc).
+app=${BB_IOS_APP:-${BB_IOS_BUNDLE:-io.github.pablovsouza.bloodborne-poc}}
 tmp=$(mktemp -d)
 put() { printf '%s\n' "$1" > "$tmp/pad"; xcrun devicectl device copy to --device "$BB_IOS_DEVICE" \
     --domain-type appDataContainer --domain-identifier "$app" --source "$tmp/pad" --destination Documents/pad >/dev/null; }

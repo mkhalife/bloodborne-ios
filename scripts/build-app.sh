@@ -20,7 +20,7 @@ if [[ ${BB_IOS_GPU:-1} != 0 ]]; then
 fi
 libs+=("$deps/libSDL3.a")
 frameworks=()
-for f in AVFoundation AudioToolbox CoreAudio CoreBluetooth CoreFoundation CoreGraphics CoreHaptics \
+for f in Accelerate AVFoundation AudioToolbox CoreAudio CoreBluetooth CoreFoundation CoreGraphics CoreHaptics \
          CoreMedia CoreMotion CoreVideo Foundation GameController IOSurface Metal MetalFX OpenGLES \
          QuartzCore Security UIKit UniformTypeIdentifiers VideoToolbox; do frameworks+=(-framework "$f"); done
 touch app/app_main.c

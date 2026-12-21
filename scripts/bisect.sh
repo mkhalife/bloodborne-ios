@@ -9,7 +9,10 @@ set -u
 cd "$(dirname "$0")/.."
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
 U=${BB_IOS_DEVICE:?the iPhone UDID (xcrun devicectl list devices)}
+# The game app (scripts/build-app.sh, BloodbornePoC.app), which reads the Documents/bbport.ini this
+# writes (the launcher writes its own). BB_IOS_BUNDLE: its identifier, if not the project's own.
 A=${BB_IOS_BUNDLE:-io.github.pablovsouza.bloodborne-poc}
+exe=BloodbornePoC
 mkdir -p out/logs
 printf 'show_fps=1\nfps_size=big\nfps_position=bottom_left\noutput_res=960x540\n' > out/logs/bisect.ini
 IFS=, read -r -a all < "$1"
@@ -26,12 +29,12 @@ crashes() { # crashes ON...: 0 if the game crashes with only these of the list r
     until (( SECONDS > end )) || [[ $(grep -c "Frame stats" "$L" 2>/dev/null) -ge 3 ]]; do sleep 3; done
     for _ in $(seq 1 16); do
         grep -q "Host fault\|terminated" "$L" && break
-        BB_IOS_DEVICE=$U bash scripts/press.sh cross 0.3; sleep 5
+        BB_IOS_DEVICE=$U BB_IOS_APP=$A bash scripts/press.sh cross 0.3; sleep 5
         d=$(grep "Frame stats" "$L" | tail -1 | grep -o "[0-9]* draws/frame"); [[ ${d%% *} -gt 500 ]] && break
     done
     sleep 5
     local r=1; grep -q "Host fault\|terminated" "$L" && r=0
-    pid=$(xcrun devicectl device info processes --device "$U" 2>/dev/null | grep -i BloodbornePoC | awk '{print $1}' | head -1)
+    pid=$(xcrun devicectl device info processes --device "$U" 2>/dev/null | grep -E "/$exe\\.app/$exe( |\$)" | awk '{print $1}' | head -1)
     [[ -n $pid ]] && xcrun devicectl device process terminate --device "$U" --pid "$pid" >/dev/null 2>&1
     sleep 3
     return $r

@@ -10,7 +10,10 @@ set -u
 cd "$(dirname "$0")/.."
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
 U=${BB_IOS_DEVICE:?the iPhone UDID (xcrun devicectl list devices)}
+# The game app (scripts/build-app.sh, BloodbornePoC.app), which reads the Documents/bbport.ini this
+# writes (the launcher writes its own). BB_IOS_BUNDLE: its identifier, if not the project's own.
 A=${BB_IOS_BUNDLE:-io.github.pablovsouza.bloodborne-poc}
+exe=BloodbornePoC
 name=$1 ini=$2 extra=${3:-}
 mkdir -p out/logs
 L=out/logs/trial-$name.log
@@ -29,7 +32,7 @@ pkill -f "devicectl device process launch --device $U" 2>/dev/null; rm -f "$L"
 end=$((SECONDS + 150))
 until (( SECONDS > end )) || [[ $(grep -ac "Frame stats" "$L" 2>/dev/null) -ge 3 ]]; do sleep 3; done
 for _ in $(seq 1 12); do
-    BB_IOS_DEVICE=$U bash scripts/press.sh cross 0.3; sleep 5
+    BB_IOS_DEVICE=$U BB_IOS_APP=$A bash scripts/press.sh cross 0.3; sleep 5
     d=$(grep -a "Frame stats" "$L" | tail -1 | grep -o "[0-9]* draws/frame"); [[ ${d%% *} -gt 500 ]] && break
     grep -aq "terminated" "$L" && break
 done
@@ -44,6 +47,6 @@ echo "long command buffers: $(grep -ac "Metal command buffer" "$L")"
 grep -a "Metal command buffer" "$L" | tail -3 | cut -c1-220
 grep -aE "terminated|Assertion|Host fault" "$L" | head -2
 if [[ -z ${KEEP:-} ]]; then
-    pid=$(xcrun devicectl device info processes --device "$U" 2>/dev/null | grep -i BloodbornePoC | awk '{print $1}' | head -1)
+    pid=$(xcrun devicectl device info processes --device "$U" 2>/dev/null | grep -E "/$exe\\.app/$exe( |\$)" | awk '{print $1}' | head -1)
     [[ -n $pid ]] && xcrun devicectl device process terminate --device "$U" --pid "$pid" >/dev/null 2>&1
 fi
