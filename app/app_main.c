@@ -22,12 +22,14 @@
 #include <errno.h>
 #include <mach/mach.h>
 #include <malloc/malloc.h>
+#include <os/proc.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 /* A test switch: set and not "0" or empty (devicectl keeps an app's earlier launch variables). */
@@ -328,17 +330,17 @@ static int start(const char *data_dir) {
         {"BB_MRT_CONSTANTS", "1"},
         {"BB_GPU_USER_DIR", user_dir}, {"BB_CONFIG", config},
         {"BB_UI_SCALE", "1.75"},
-        /* 128 MiB PoolPieces with a 3072 MiB cap (backed by the RW alias under
-         * extended-virtual-addressing) bound Metal guest-pool memory across multi-zone play with
-         * fewer declared device-address buffers per encoder than 64 MiB pieces.
+        /* 128 MiB PoolPieces (backed by the RW alias under extended-virtual-addressing) bound
+         * Metal guest-pool memory across multi-zone play with fewer declared device-address
+         * buffers per encoder than 64 MiB pieces. BB_POOL_BUDGET_MB is set below based on
+         * physical RAM (3840 MiB on >=11 GiB devices, 3072 MiB otherwise).
          * BB_POOL_OVERLAP_MB=64 serves as the split-window overlap fallback. */
         {"BB_POOL_SPLIT", "0"},
         {"BB_POOL_OVERLAP_MB", "64"},
         {"BB_POOL_PIECE_MB", "128"},
-        {"BB_POOL_BUDGET_MB", "3072"},
-        /* Texture GC cap placing pressure/critical thresholds at 6,528/7,296 MiB: above the
-         * ~6.6 GiB working set and below iOS's 7,956 MiB limit, avoiding eviction storms during
-         * normal play. */
+        /* Texture GC cap placing idle/pressure/critical thresholds at 5,376/6,528/7,296 MiB:
+         * above the pre-PoolPieces ~6.6 GiB working set (with BB_POOL_BUDGET_MB=3072, v9 peaked
+         * at 5,010 MiB) and below iOS's ~8 GiB entitled limit. */
         {"BB_GC_BUDGET_CAP_MB", "7680"},
         /* Wait 15 s (default 5 s) before pressure eviction so old-area textures reclaim promptly
          * without thrashing during quick camera pans. */
@@ -375,6 +377,17 @@ static int start(const char *data_dir) {
 #endif
     };
     for (size_t i = 0; i < sizeof(defaults) / sizeof(*defaults); ++i) setenv(defaults[i][0], defaults[i][1], 0);
+    /* 3840 MiB on >=11 GiB devices with >=7 GiB process memory headroom avoids the mid-play
+     * 512 MiB PoolPieces eviction and re-import hitches seen at 3072 MiB (where v9 peaked at
+     * 5,010 MiB; adding 768 MiB yields ~5.8 GiB, which may pass the 5,376 MiB 70% idle-eviction
+     * trigger but stays below the 6,528 MiB pressure mark and ~8 GiB entitled limit). Keep
+     * 3072 MiB on smaller-RAM or unentitled builds so they stay clear of critical texture GC. */
+    uint64_t phys_mem = 0;
+    size_t phys_sz = sizeof(phys_mem);
+    const int has_11gib = sysctlbyname("hw.memsize", &phys_mem, &phys_sz, NULL, 0) == 0 &&
+                          phys_sz == sizeof(phys_mem) && phys_mem >= (11ULL << 30) &&
+                          os_proc_available_memory() >= (7ULL << 30);
+    setenv("BB_POOL_BUDGET_MB", has_11gib ? "3840" : "3072", 0);
     /* Native 30 FPS pacer sleeps on 60 Hz vblanks instead of busy-spinning at 480 Hz inside
      * BbFrameRate's uncap hooks. BB_FRAME_HOOKS=0 is keyed on BB_FPS because it makes
      * runtime_patches.c apply that mode's community patches. */
