@@ -2,8 +2,82 @@
  * bb_ios_start_game). A black window that allows only landscape covers the launcher first and the
  * scene turns under it, so the launcher's page is never seen sideways; the game's window then
  * opens over it at the landscape size, and SDL's window refuses portrait (SDL_HINT_ORIENTATIONS). */
+#import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
+
+/* Empty CADisplayLink target providing a ProMotion preferredFrameRateRange hint. */
+@interface BBDisplayRateHint : NSObject
+- (void)tick:(CADisplayLink *)link;
+@end
+
+@implementation BBDisplayRateHint
+- (void)tick:(CADisplayLink *)link {
+    (void)link;
+}
+@end
+
+static CADisplayLink *display_rate_link;
+static BBDisplayRateHint *display_rate_target;
+static id display_rate_deactivate_obs;
+static id display_rate_activate_obs;
+
+/* Request a ProMotion refresh-rate range via CADisplayLink without holding Metal drawables.
+ * hz <= 0 disables the hint. Must be called on the main thread. */
+void bb_ios_set_display_hz(int hz) {
+    NSCAssert(NSThread.isMainThread, @"bb_ios_set_display_hz must run on the main thread");
+    if (display_rate_link) {
+        [display_rate_link invalidate];
+        display_rate_link = nil;
+    }
+    if (display_rate_deactivate_obs) {
+        [NSNotificationCenter.defaultCenter removeObserver:display_rate_deactivate_obs];
+        display_rate_deactivate_obs = nil;
+    }
+    if (display_rate_activate_obs) {
+        [NSNotificationCenter.defaultCenter removeObserver:display_rate_activate_obs];
+        display_rate_activate_obs = nil;
+    }
+    if (hz <= 0) {
+        printf("iOS PoC: display refresh hint disabled\n");
+        return;
+    }
+    if (!display_rate_target) display_rate_target = [BBDisplayRateHint new];
+    CADisplayLink *link = [CADisplayLink displayLinkWithTarget:display_rate_target selector:@selector(tick:)];
+    float lo = 30.0f, hi = 60.0f, pref = 30.0f;
+    if (hz <= 30) {
+        lo = 30.0f; hi = 60.0f; pref = 30.0f;
+    } else if (hz <= 40) {
+        lo = 40.0f; hi = 120.0f; pref = 40.0f;
+    } else if (hz <= 60) {
+        lo = 60.0f; hi = 60.0f; pref = 60.0f;
+    } else {
+        lo = (float)hz; hi = 120.0f; pref = (float)hz;
+    }
+    if (@available(iOS 15.0, *)) {
+        link.preferredFrameRateRange = CAFrameRateRangeMake(lo, hi, pref);
+    }
+    [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    display_rate_link = link;
+    display_rate_deactivate_obs = [NSNotificationCenter.defaultCenter
+        addObserverForName:UISceneWillDeactivateNotification
+                    object:nil
+                     queue:NSOperationQueue.mainQueue
+                usingBlock:^(NSNotification *note) {
+                    (void)note;
+                    display_rate_link.paused = YES;
+                }];
+    display_rate_activate_obs = [NSNotificationCenter.defaultCenter
+        addObserverForName:UISceneDidActivateNotification
+                    object:nil
+                     queue:NSOperationQueue.mainQueue
+                usingBlock:^(NSNotification *note) {
+                    (void)note;
+                    display_rate_link.paused = NO;
+                }];
+    printf("iOS PoC: display refresh hint %d Hz (range %.0f..%.0f preferred %.0f)\n",
+           hz, lo, hi, pref);
+}
 
 @interface BBLandscapeCover : UIViewController
 @end

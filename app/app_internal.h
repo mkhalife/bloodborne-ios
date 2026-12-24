@@ -24,4 +24,9 @@ void *app_address_space_report(void *unused);
 void app_guard_test(void);
 void app_file_memory_test(unsigned mib);
 
+#ifdef BB_IOS_IN_LAUNCHER
+/* orientation.m */
+void bb_ios_set_display_hz(int hz);
+#endif
+
 #endif

@@ -57,8 +57,8 @@ What the iPhone allows, what it does not, and everything measured so far:
 - `app/`: the app's code. `app_log.c` sets up logging, rotation, crash backtraces and early
   startup environment; `app_diag.c` holds address-space, memory and guard probes; `app_main.c`
   sets up runtime defaults, output sizing and the game entry point (`app_internal.h` shares their
-  declarations); `orientation.m` turns the phone to landscape for the game and reads the screen's
-  size; `metal_test.m` a Metal probe; the game app's Xcode project and `Info.plist`.
+  declarations); `orientation.m` turns the phone to landscape for the game, reads the screen's
+  size, and sets the `CADisplayLink` ProMotion refresh-rate hint; `metal_test.m` a Metal probe; the game app's Xcode project and `Info.plist`.
 - `scripts/`: building and installing (`build-launcher.sh`, `build-app.sh`), copying the game to
   the phone (`copy-game.py`), measuring (`trial.sh`, `press.sh`, `profile.py`) and finding a
   crash (`bisect.sh`).
@@ -193,6 +193,7 @@ with `0`, not by leaving it out.
 |---|---|
 | `BB_IOS_EVENT_LOG=1` | SDL logs its events into the game's log (does a touch reach the game?) |
 | `BB_IOS_WEBKIT_HEAP=1` | The launcher's app: WebKit's own allocator instead of the system's (comparisons) |
+| `BB_DISPLAY_HZ=auto\|0\|30\|40\|60` | The launcher's app: `CADisplayLink` `preferredFrameRateRange` ProMotion hint (`auto` follows the effective FPS target, `30` requests `{30, 60, 30}`, `40` requests `{40, 120, 40}`, `60` requests `{60, 60, 60}`, `0` disables; also set by Graphics → ProMotion & frame rate) |
 | `BB_TOUCH_CONTROLS=0/1` | The on-screen controls off, or on even with a controller |
 | `BB_IOS_SAVE=mac-save` | The game app: the copy of the Mac's save in `Documents/mac-save` |
 | `BB_IOS_PREPARE=0` | The game app: boot the `boot-linked.bin` and `content.bin` the Mac prepared |

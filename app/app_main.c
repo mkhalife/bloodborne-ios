@@ -235,6 +235,27 @@ static void setup_test_io(const char *data_dir, int clear_grab) {
     setenv("BB_DUMP_DIR", grab_dir, 0);
 }
 
+/* Resolve BB_DISPLAY_HZ: "0"/"off" disables, "30"/"40"/"60" sets explicitly,
+ * unset/"auto" follows the effective target FPS (<=30 -> 30, <=40 -> 40, <=60 -> 60, else 0). */
+#ifdef BB_IOS_IN_LAUNCHER
+static int resolve_display_hz(int target_fps) {
+    const char *env = getenv("BB_DISPLAY_HZ");
+    if (env && *env) {
+        if (!strcmp(env, "0") || !strcmp(env, "off")) return 0;
+        if (!strcmp(env, "30")) return 30;
+        if (!strcmp(env, "40")) return 40;
+        if (!strcmp(env, "60")) return 60;
+        if (strcmp(env, "auto") != 0) {
+            printf("iOS PoC: ignoring invalid BB_DISPLAY_HZ='%s'; using auto\n", env);
+        }
+    }
+    if (target_fps > 0 && target_fps <= 30) return 30;
+    if (target_fps > 30 && target_fps <= 40) return 40;
+    if (target_fps > 40 && target_fps <= 60) return 60;
+    return 0;
+}
+#endif
+
 /* Sets up and runs the game; returns only if it could not start (as main's exit code). */
 static int start(const char *data_dir) {
     snprintf(documents, sizeof(documents), "%s", data_dir);
@@ -363,6 +384,10 @@ static int start(const char *data_dir) {
         setenv("BB_VBLANK_HZ", "480", 0);
     }
 #ifdef BB_IOS_IN_LAUNCHER
+    const int eff_target_fps = (lim_fps > 0 && lim_fps < mode_fps) ? lim_fps : mode_fps;
+    bb_ios_set_display_hz(resolve_display_hz(eff_target_fps));
+#endif
+#ifdef BB_IOS_IN_LAUNCHER
     /* Opt-in automated Wi-Fi test harness (devicectl launch with BB_IOS_TEST=1).
      * Zero effect during normal user launches. */
     if (app_switch_on("BB_IOS_TEST")) {
@@ -423,6 +448,7 @@ static int start(const char *data_dir) {
             {"rec_qos", "BB_RECORDER_QOS", "interactive"},
             {"promo_pace", "BB_PROMOTION_PACING", "1"},
             {"present_min_ms", "BB_PRESENT_MIN_MS", "(auto)"},
+            {"display_hz", "BB_DISPLAY_HZ", "auto"},
             {"vblank", "BB_VBLANK_HZ", "(unset)"},
             {"frame_hooks", "BB_FRAME_HOOKS", "(unset)"},
             {"residency_batch", "BB_RESIDENCY_BATCH", "(unset)"},
