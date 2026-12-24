@@ -354,9 +354,9 @@ static int start(const char *data_dir) {
         /* Off on iOS: background draw-prep workers starve on 6-core iPhones while still adding
          * submission scan overhead on the GPU thread. */
         {"BB_PREP_WORKERS", "0"},
-        /* Off on iOS: the native FD4::JobSystem::runAndWait backoff is not yet measured on
-         * device. BB_JOB_WAIT_BACKOFF=1 enables it for A/B runs. */
-        {"BB_JOB_WAIT_BACKOFF", "0"},
+        /* Uses the native C FD4::JobSystem::runAndWait staged wait backoff to reduce busy-spin
+         * CPU; BB_JOB_WAIT_BACKOFF=0 leaves the function to the game's code. */
+        {"BB_JOB_WAIT_BACKOFF", "1"},
         {"BB_AUTO_RENDER_RES", "1"},
 #ifndef BB_IOS_IN_LAUNCHER
         /* 960x540 for now (the patches.bin copied over is made for it): a quarter of 1080p's
