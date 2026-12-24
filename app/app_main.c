@@ -354,9 +354,9 @@ static int start(const char *data_dir) {
         /* Off on iOS: background draw-prep workers starve on 6-core iPhones while still adding
          * submission scan overhead on the GPU thread. */
         {"BB_PREP_WORKERS", "0"},
-        /* Off on iOS until measured on device: enabling this probe excludes the enclosing
-         * job-system wait function from librecomp.dylib, which runs it in the interpreter on iOS
-         * (no JIT). Override with BB_JOB_WAIT_BACKOFF=1 for on-device A/B runs. */
+        /* Off on iOS: enabling this probe excludes the enclosing job-system wait function from
+         * librecomp.dylib, which runs it in the interpreter on iOS (no JIT). Override with
+         * BB_JOB_WAIT_BACKOFF=1 for on-device A/B runs. */
         {"BB_JOB_WAIT_BACKOFF", "0"},
         {"BB_AUTO_RENDER_RES", "1"},
 #ifndef BB_IOS_IN_LAUNCHER
@@ -470,6 +470,7 @@ static int start(const char *data_dir) {
             {"lat_crit", "BB_LATENCY_CRITICAL", "(unset)"},
             {"ncpu", "BB_GUEST_NCPU", "(unset)"},
             {"mutex_norm", "BB_MUTEX_FAST_NORMAL", "(unset)"},
+            {"job_wait", "BB_JOB_WAIT_BACKOFF", "(unset)"},
         };
         flockfile(stdout);
         fputs("iOS test:", stdout);
