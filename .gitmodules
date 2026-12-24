@@ -1,7 +1,7 @@
 [submodule "runtime"]
 	path = runtime
-	url = https://github.com/bloodborne-native/bloodborne-runtime.git
+	url = ../bloodborne-runtime.git
 	branch = main
 [submodule "launcher"]
 	path = launcher
-	url = https://github.com/bloodborne-native/bloodborne-launcher.git
+	url = ../bloodborne-launcher.git
