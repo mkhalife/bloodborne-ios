@@ -384,6 +384,7 @@ static int start(const char *data_dir) {
         setenv("BB_VBLANK_HZ", "480", 0);
     }
 #ifdef BB_IOS_IN_LAUNCHER
+    bb_ios_install_audio_bg_observers();
     const int eff_target_fps = (lim_fps > 0 && lim_fps < mode_fps) ? lim_fps : mode_fps;
     bb_ios_set_display_hz(resolve_display_hz(eff_target_fps));
 #endif
@@ -446,6 +447,7 @@ static int start(const char *data_dir) {
             {"hoist", "BB_HOIST_COPIES", "(unset)"},
             {"async_sub", "BB_ASYNC_SUBMIT", "(unset)"},
             {"rec_qos", "BB_RECORDER_QOS", "interactive"},
+            {"rec_spin_us", "BB_RECORDER_SPIN_US", "(auto)"},
             {"promo_pace", "BB_PROMOTION_PACING", "1"},
             {"present_min_ms", "BB_PRESENT_MIN_MS", "(auto)"},
             {"display_hz", "BB_DISPLAY_HZ", "auto"},

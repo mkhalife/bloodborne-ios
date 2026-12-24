@@ -6,6 +6,8 @@
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
 
+void runtime_audio_set_background(int muted);
+
 /* Empty CADisplayLink target providing a ProMotion preferredFrameRateRange hint. */
 @interface BBDisplayRateHint : NSObject
 - (void)tick:(CADisplayLink *)link;
@@ -21,6 +23,31 @@ static CADisplayLink *display_rate_link;
 static BBDisplayRateHint *display_rate_target;
 static id display_rate_deactivate_obs;
 static id display_rate_activate_obs;
+
+static id audio_bg_enter_obs;
+static id audio_bg_leave_obs;
+
+/* Mute/pause SDL audio output while the scene is in the background, independent of display Hz. */
+void bb_ios_install_audio_bg_observers(void) {
+    NSCAssert(NSThread.isMainThread, @"bb_ios_install_audio_bg_observers must run on the main thread");
+    if (audio_bg_enter_obs || audio_bg_leave_obs) return;
+    audio_bg_enter_obs = [NSNotificationCenter.defaultCenter
+        addObserverForName:UISceneDidEnterBackgroundNotification
+                    object:nil
+                     queue:NSOperationQueue.mainQueue
+                usingBlock:^(NSNotification *note) {
+                    (void)note;
+                    runtime_audio_set_background(1);
+                }];
+    audio_bg_leave_obs = [NSNotificationCenter.defaultCenter
+        addObserverForName:UISceneWillEnterForegroundNotification
+                    object:nil
+                     queue:NSOperationQueue.mainQueue
+                usingBlock:^(NSNotification *note) {
+                    (void)note;
+                    runtime_audio_set_background(0);
+                }];
+}
 
 /* Request a ProMotion refresh-rate range via CADisplayLink without holding Metal drawables.
  * hz <= 0 disables the hint. Must be called on the main thread. */
