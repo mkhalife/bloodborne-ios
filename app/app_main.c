@@ -320,17 +320,21 @@ static int start(const char *data_dir) {
          * headroom. */
         {"BB_VK_RECORD_THREAD", "1"}, {"BB_VK_RECORD_THREADS", "1"}, {"BB_HOIST_COPIES", "1"},
         {"BB_ASYNC_SUBMIT", "1"}, {"BB_METAL_FENCED_ORDERING", "0"},
-        /* Off on iOS: in-pass barriers, compute copies, and MRT shader constants reduce A20 Pro
-         * GPU thread idle headroom at 30 FPS. */
-        {"BB_BARRIERS_IN_PASS", "0"}, {"BB_COPIES_AS_COMPUTE", "0"}, {"BB_MRT_CONSTANTS", "0"},
+        /* Off on iOS: in-pass barriers and compute copies reduce A20 Pro GPU thread idle headroom
+         * at 30 FPS. */
+        {"BB_BARRIERS_IN_PASS", "0"}, {"BB_COPIES_AS_COMPUTE", "0"},
+        /* MRT shader constants match macOS defaults on A20 Pro (Metal binary archive caches the
+         * specialized fragment functions). */
+        {"BB_MRT_CONSTANTS", "1"},
         {"BB_GPU_USER_DIR", user_dir}, {"BB_CONFIG", config},
         {"BB_UI_SCALE", "1.75"},
-        /* 64 MiB PoolPieces with a 3072 MiB cap (backed by the RW alias under
-         * extended-virtual-addressing) bound Metal guest-pool memory across multi-zone play.
+        /* 128 MiB PoolPieces with a 3072 MiB cap (backed by the RW alias under
+         * extended-virtual-addressing) bound Metal guest-pool memory across multi-zone play with
+         * fewer declared device-address buffers per encoder than 64 MiB pieces.
          * BB_POOL_OVERLAP_MB=64 serves as the split-window overlap fallback. */
         {"BB_POOL_SPLIT", "0"},
         {"BB_POOL_OVERLAP_MB", "64"},
-        {"BB_POOL_PIECE_MB", "64"},
+        {"BB_POOL_PIECE_MB", "128"},
         {"BB_POOL_BUDGET_MB", "3072"},
         /* Texture GC cap placing pressure/critical thresholds at 6,528/7,296 MiB: above the
          * ~6.6 GiB working set and below iOS's 7,956 MiB limit, avoiding eviction storms during
