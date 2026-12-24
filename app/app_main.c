@@ -354,9 +354,8 @@ static int start(const char *data_dir) {
         /* Off on iOS: background draw-prep workers starve on 6-core iPhones while still adding
          * submission scan overhead on the GPU thread. */
         {"BB_PREP_WORKERS", "0"},
-        /* Off on iOS: enabling this probe excludes the enclosing job-system wait function from
-         * librecomp.dylib, which runs it in the interpreter on iOS (no JIT). Override with
-         * BB_JOB_WAIT_BACKOFF=1 for on-device A/B runs. */
+        /* Off on iOS: the native FD4::JobSystem::runAndWait backoff is not yet measured on
+         * device. BB_JOB_WAIT_BACKOFF=1 enables it for A/B runs. */
         {"BB_JOB_WAIT_BACKOFF", "0"},
         {"BB_AUTO_RENDER_RES", "1"},
 #ifndef BB_IOS_IN_LAUNCHER
