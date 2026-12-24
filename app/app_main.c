@@ -354,6 +354,10 @@ static int start(const char *data_dir) {
         /* Off on iOS: background draw-prep workers starve on 6-core iPhones while still adding
          * submission scan overhead on the GPU thread. */
         {"BB_PREP_WORKERS", "0"},
+        /* Off on iOS until measured on device: enabling this probe excludes the enclosing
+         * job-system wait function from librecomp.dylib, which runs it in the interpreter on iOS
+         * (no JIT). Override with BB_JOB_WAIT_BACKOFF=1 for on-device A/B runs. */
+        {"BB_JOB_WAIT_BACKOFF", "0"},
         {"BB_AUTO_RENDER_RES", "1"},
 #ifndef BB_IOS_IN_LAUNCHER
         /* 960x540 for now (the patches.bin copied over is made for it): a quarter of 1080p's
