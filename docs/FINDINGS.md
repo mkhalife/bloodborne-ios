@@ -90,8 +90,9 @@ The game runs in the launcher's own process, started by its Play. What that took
 - **Paths:** the app's container path changes between installs; the launcher stores paths
   relative to it.
 - **Settings:** the launcher's settings reach the game as on the Mac (`bbport.ini` and
-  environment variables). On the iPhone the app also sets the output and render size from the
-  screen: at most 540 lines, the screen's own shape when the aspect ratio is Auto.
+  environment variables). On the iPhone the launcher limits the output to 1080 lines on devices
+  with at least 11 GiB of memory and 540 on others; the app sets the output and render size at
+  that height, with the width from the aspect ratio (the screen's own shape when it is Auto).
 - **The executable and its patches** are built by the game on the phone from the dump (the
   runtime's preparation and patches in C), so nothing is prepared on a Mac.
 

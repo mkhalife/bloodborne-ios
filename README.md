@@ -47,17 +47,18 @@ What the iPhone allows, what it does not, and everything measured so far:
 |---|---|---|
 | Built by | `scripts/build-launcher.sh` | `scripts/build-app.sh` |
 | What it is | bloodborne-launcher's iOS app with the game linked in (`app/app_main.c` built with `BB_IOS_IN_LAUNCHER`) | The game alone, started by SDL's own `main` (`app/app_main.c`) |
-| Bundle | `io.github.pablovsouza.bloodborne-ios` | `io.github.pablovsouza.bloodborne-poc` |
+| Bundle | `$BB_IOS_BUNDLE_ID` (default `org.bloodborne-native.ios`) | `io.github.pablovsouza.bloodborne-poc` |
 | Settings | The launcher's pages | `Documents/bbport.ini` and environment variables |
 | Patches | Built by the game at start from the launcher's settings | `Documents/patches.bin` from the Mac |
 | Used for | Playing; the direction of the work | Measurements (`scripts/trial.sh`), bisecting crashes |
 
 ## Where things are
 
-- `app/`: the app's code. `app_main.c` sets the game up (its log, memory settings, the recompiled
-  library, the screen's shape) and starts it; `orientation.m` turns the phone to landscape for
-  the game and reads the screen's size; `metal_test.m` a Metal probe; the game app's Xcode
-  project and `Info.plist`.
+- `app/`: the app's code. `app_log.c` sets up logging, rotation, crash backtraces and early
+  startup environment; `app_diag.c` holds address-space, memory and guard probes; `app_main.c`
+  sets up runtime defaults, output sizing and the game entry point (`app_internal.h` shares their
+  declarations); `orientation.m` turns the phone to landscape for the game and reads the screen's
+  size; `metal_test.m` a Metal probe; the game app's Xcode project and `Info.plist`.
 - `scripts/`: building and installing (`build-launcher.sh`, `build-app.sh`), copying the game to
   the phone (`copy-game.py`), measuring (`trial.sh`, `press.sh`, `profile.py`) and finding a
   crash (`bisect.sh`).
@@ -85,8 +86,14 @@ What the iPhone allows, what it does not, and everything measured so far:
 
 ```sh
 export BB_IOS_TEAM=<team id> BB_IOS_DEVICE=<iPhone identifier>
+export BB_IOS_BUNDLE_ID=org.bloodborne-native.ios   # or your own, if another team registered that one
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 ```
+
+The launcher's scripts and the commands below install, copy to and launch the app with
+`BB_IOS_BUNDLE_ID` (`org.bloodborne-native.ios` when unset). Keep it the same between builds: an app
+with another identifier is another app, with its own empty `Documents`. `trial.sh`, `bisect.sh` and
+`press.sh` work with the game app instead (see [Measuring with the game app](#measuring-with-the-game-app)).
 
 ## Build and install
 
@@ -138,8 +145,9 @@ Auto-Lock › Never): `devicectl` cannot start an app on a locked phone.
 
 The settings that matter on the iPhone (the launcher's pages):
 
-- **Graphics:** the aspect ratio (Auto is the screen's own shape) and the resolution, at most 540
-  lines tall; effects and the frame-rate limit as on the Mac.
+- **Graphics:** the aspect ratio (Auto is the screen's own shape) and the resolution, at most 1080
+  lines tall (540 on devices with less than 11 GiB of memory); effects and the frame-rate limit
+  as on the Mac.
 - **Controls:** the on-screen controls (Auto: while no controller is connected), the controller
   and its bindings. A Bluetooth controller works as on the Mac.
 - **The in-game menu:** the Settings button at the top of the on-screen controls (or L3 + R3 on a
@@ -152,17 +160,19 @@ The settings that matter on the iPhone (the launcher's pages):
 
   ```sh
   xcrun devicectl device copy from --device $BB_IOS_DEVICE --domain-type appDataContainer \
-      --domain-identifier io.github.pablovsouza.bloodborne-ios --source Documents/bb-ios.log --destination bb-ios.log
+      --domain-identifier ${BB_IOS_BUNDLE_ID:-org.bloodborne-native.ios} --source Documents/bb-ios.log --destination bb-ios.log
   ```
 
   It holds the game's output and, at the game's start and at an abort, the address space left
   (`room ...`: the largest free gap, what uses the low address space by memory tag, the memory
-  left under the limit) and, every 10 seconds while playing, `Address space: ...`.
+  left under the limit). With `BB_IOS_TEST=1` or `BB_IOS_DIAG=1`, it also records the startup
+  address-space probe and periodic `Address space:` / `Threads:` lines every `BB_ADDRMON_SEC`
+  (default 30 seconds).
 - **Live output:** start the app from the Mac with its output in the terminal (it stops when the
   app ends):
 
   ```sh
-  xcrun devicectl device process launch --terminate-existing --console --device $BB_IOS_DEVICE io.github.pablovsouza.bloodborne-ios
+  xcrun devicectl device process launch --terminate-existing --console --device $BB_IOS_DEVICE ${BB_IOS_BUNDLE_ID:-org.bloodborne-native.ios}
   ```
 
 - **Crash and memory reports:** `idevicecrashreport -u $BB_IOS_DEVICE -k -f Bloodborne out/reports/`
@@ -186,7 +196,7 @@ with `0`, not by leaving it out.
 | `BB_TOUCH_CONTROLS=0/1` | The on-screen controls off, or on even with a controller |
 | `BB_IOS_SAVE=mac-save` | The game app: the copy of the Mac's save in `Documents/mac-save` |
 | `BB_IOS_PREPARE=0` | The game app: boot the `boot-linked.bin` and `content.bin` the Mac prepared |
-| `BB_IOS_CPU_ONLY`, `BB_IOS_PROBE_ONLY`, `BB_IOS_METAL_TEST`, `BB_IOS_FILE_TEST`, `BB_IOS_GUARD_TEST` | The game app's probes (`app_main.c`) |
+| `BB_IOS_CPU_ONLY`, `BB_IOS_PROBE_ONLY`, `BB_IOS_METAL_TEST`, `BB_IOS_FILE_TEST`, `BB_IOS_GUARD_TEST` | The game app's probes (`app_diag.c`, `app_main.c`, `metal_test.m`) |
 
 The runtime's own switches (`BB_METAL_ARCHIVE`, `BB_FPS_LIMIT`, ...) are in its `docs/BUILDING.md`.
 
@@ -194,7 +204,9 @@ The runtime's own switches (`BB_METAL_ARCHIVE`, `BB_FPS_LIMIT`, ...) are in its 
 
 `scripts/trial.sh` runs one gameplay measurement with the game app: it writes its `bbport.ini`,
 starts the game with its log, presses Cross until gameplay loads (the copied Mac save), measures
-and prints the frame rate. Every run shows what it tests on screen:
+and prints the frame rate. Every run shows what it tests on screen. `trial.sh`, `bisect.sh` and
+`press.sh` work with the game app: `BB_IOS_BUNDLE` names it, by default
+`io.github.pablovsouza.bloodborne-poc` as `scripts/build-app.sh` builds it:
 
 ```sh
 BB_TEST_TITLE="What is tested" BB_TEST_DETAIL="The settings" scripts/trial.sh NAME 'INI LINES' '"ENV":"VALUE"'
