@@ -5,8 +5,10 @@
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
+#include <stdatomic.h>
 
 void runtime_audio_set_background(int muted);
+__attribute__((weak)) void bbgpu_flush_caches(void);
 
 /* Empty CADisplayLink target providing a ProMotion preferredFrameRateRange hint. */
 @interface BBDisplayRateHint : NSObject
@@ -27,7 +29,39 @@ static id display_rate_activate_obs;
 static id audio_bg_enter_obs;
 static id audio_bg_leave_obs;
 
-/* Mute/pause SDL audio output while the scene is in the background, independent of display Hz. */
+/* Flush unwritten Metal binary archive entries off the main thread when backgrounded.
+ * A serial queue ensures rapid background transitions queue a follow-up flush rather than
+ * dropping pipelines compiled between requests; Flush() returns immediately when clean. */
+static void schedule_bg_cache_flush(void) {
+    if (!bbgpu_flush_caches) return;
+    static dispatch_queue_t flush_queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
+            DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+        flush_queue = dispatch_queue_create("org.bloodborne-native.pso-flush", attr);
+    });
+    __block _Atomic(UIBackgroundTaskIdentifier) bg_task = UIBackgroundTaskInvalid;
+    UIBackgroundTaskIdentifier task = [UIApplication.sharedApplication
+        beginBackgroundTaskWithName:@"bb-pso-flush"
+                  expirationHandler:^{
+                      UIBackgroundTaskIdentifier id_to_end =
+                          atomic_exchange(&bg_task, UIBackgroundTaskInvalid);
+                      if (id_to_end != UIBackgroundTaskInvalid) {
+                          [UIApplication.sharedApplication endBackgroundTask:id_to_end];
+                      }
+                  }];
+    atomic_store(&bg_task, task);
+    dispatch_async(flush_queue, ^{
+        bbgpu_flush_caches();
+        UIBackgroundTaskIdentifier id_to_end = atomic_exchange(&bg_task, UIBackgroundTaskInvalid);
+        if (id_to_end != UIBackgroundTaskInvalid) {
+            [UIApplication.sharedApplication endBackgroundTask:id_to_end];
+        }
+    });
+}
+
+/* Mute/pause SDL audio output and flush the pipeline archive while the scene is in the background. */
 void bb_ios_install_audio_bg_observers(void) {
     NSCAssert(NSThread.isMainThread, @"bb_ios_install_audio_bg_observers must run on the main thread");
     if (audio_bg_enter_obs || audio_bg_leave_obs) return;
@@ -38,6 +72,7 @@ void bb_ios_install_audio_bg_observers(void) {
                 usingBlock:^(NSNotification *note) {
                     (void)note;
                     runtime_audio_set_background(1);
+                    schedule_bg_cache_flush();
                 }];
     audio_bg_leave_obs = [NSNotificationCenter.defaultCenter
         addObserverForName:UISceneWillEnterForegroundNotification
