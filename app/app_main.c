@@ -345,8 +345,9 @@ static int start(const char *data_dir) {
         /* Wait 15 s (default 5 s) before pressure eviction so old-area textures reclaim promptly
          * without thrashing during quick camera pans. */
         {"BB_GC_PRESSURE_IDLE_SECONDS", "15"},
-        /* Selective QoS keeps render and FMOD threads on P-cores (interactive), simulation and
-         * cloth workers at default, and background threads on E-cores (utility). */
+        /* Selective QoS keeps render and FMOD threads on P-cores (interactive), simulation, cloth,
+         * job-pool, streaming, and save-load workers at default, and background/unrecognized threads
+         * on E-cores (utility). */
         {"BB_THREAD_QOS", "interactive"},
         {"BB_SELECTIVE_QOS", "1"},
         {"BB_FMOD_QOS", "interactive"},
@@ -388,24 +389,29 @@ static int start(const char *data_dir) {
                           phys_sz == sizeof(phys_mem) && phys_mem >= (11ULL << 30) &&
                           os_proc_available_memory() >= (7ULL << 30);
     setenv("BB_POOL_BUDGET_MB", has_11gib ? "3840" : "3072", 0);
-    /* Native 30 FPS pacer sleeps on 60 Hz vblanks instead of busy-spinning at 480 Hz inside
-     * BbFrameRate's uncap hooks. BB_FRAME_HOOKS=0 is keyed on BB_FPS because it makes
-     * runtime_patches.c apply that mode's community patches. */
+    /* Native 30 FPS and <=30 FPS limited modes sleep on 60 Hz vblanks. Limited 31..120 FPS modes
+     * use 120 Hz (lim_fps > 0 keeps immediate flips active in PresentThread). Unlimited 60/90/uncap
+     * modes and limits above 120 stay at 480 Hz so PresentThread remains uncapped and flips
+     * immediately. BB_FRAME_HOOKS=0 is keyed on BB_FPS because it makes runtime_patches.c apply
+     * that mode's community patches. */
     const char *fps_env = getenv("BB_FPS");
     const char *fps_lim = getenv("BB_FPS_LIMIT");
     const int mode_fps = (!fps_env || !*fps_env || !strcmp(fps_env, "uncap")) ? 480 : atoi(fps_env);
     const int lim_fps = (fps_lim && *fps_lim) ? atoi(fps_lim) : 0;
+    const int eff_target_fps =
+        (lim_fps > 0 && (mode_fps <= 0 || lim_fps < mode_fps)) ? lim_fps : mode_fps;
     if (mode_fps > 0 && mode_fps <= 30) {
         setenv("BB_FRAME_HOOKS", "0", 0);
         setenv("BB_VBLANK_HZ", "60", 0);
-    } else if (lim_fps > 0 && lim_fps <= 30) {
+    } else if (eff_target_fps > 0 && eff_target_fps <= 30) {
         setenv("BB_VBLANK_HZ", "60", 0);
+    } else if (lim_fps > 0 && eff_target_fps > 30 && eff_target_fps <= 120) {
+        setenv("BB_VBLANK_HZ", "120", 0);
     } else {
         setenv("BB_VBLANK_HZ", "480", 0);
     }
 #ifdef BB_IOS_IN_LAUNCHER
     bb_ios_install_audio_bg_observers();
-    const int eff_target_fps = (lim_fps > 0 && lim_fps < mode_fps) ? lim_fps : mode_fps;
     bb_ios_set_display_hz(resolve_display_hz(eff_target_fps));
 #endif
 #ifdef BB_IOS_IN_LAUNCHER
