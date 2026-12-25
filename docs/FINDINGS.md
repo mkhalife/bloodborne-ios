@@ -54,12 +54,15 @@ What reduced its use, each measured on the phone:
   tag 53. Turning off WebKit's Gigacage (`GIGACAGE_ENABLED=no`) did not remove tag 63.
 - **The launcher's window destroyed before the game starts:** its web view and its JavaScript
   memory go with it.
-- **No Metal binary archive** (`BB_METAL_ARCHIVE=0` in the launcher's app): an archive costs
-  13–37 times its size in address space when loaded.
 - **A 32 MiB stream buffer** for the renderer's small uploads (16 KiB and under) instead of the
   Mac's size.
 - **The game's files read in one allocation**, and the executable linked with one growth of its
   buffer, instead of repeated reallocations that leave the region in pieces.
+
+What requires the extended-virtual-addressing entitlement:
+
+- **Metal binary archive** (`BB_METAL_ARCHIVE=1` in the launcher's app): an archive costs
+  13–37 times its size in address space when loaded (`BB_METAL_ARCHIVE=0` disables it).
 
 What did not work:
 

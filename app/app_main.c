@@ -90,6 +90,9 @@ static void *run_game(void *unused) {
         char xml[1100];
         snprintf(xml, sizeof(xml), "%spatches/Bloodborne.xml", base ? base : "");
         setenv("BB_PATCHES_XML", xml, 0);
+        char seed[1100];
+        snprintf(seed, sizeof(seed), "%spatches/pipelines-seen.bin", base ? base : "");
+        if (access(seed, R_OK) == 0) setenv("BB_PIPELINE_SEED", seed, 0);
         snprintf(patches, sizeof(patches), "-");
     }
 #endif

@@ -70,6 +70,12 @@ fi
 # The game's patch file: the game builds its patches from it at start (--patches -).
 mkdir -p "$app/patches"
 cp -f runtime/patches/Bloodborne.xml "$app/patches/"
+if [[ -f data/pipelines-seen.bin ]]; then
+    cp -f data/pipelines-seen.bin "$app/patches/"
+else
+    echo "warning: data/pipelines-seen.bin missing; removing stale bundled seed" >&2
+    rm -f "$app/patches/pipelines-seen.bin"
+fi
 # The player's own recompiled library (scripts/ios/recomp.sh), when built; without it the game's
 # code is interpreted. Both are added after Xcode signed the app, so it is signed again.
 if [[ -f runtime/out/ios/librecomp.dylib ]]; then
