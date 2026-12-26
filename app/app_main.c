@@ -348,14 +348,18 @@ static int start(const char *data_dir) {
         /* Wait 15 s (default 5 s) before pressure eviction so old-area textures reclaim promptly
          * without thrashing during quick camera pans. */
         {"BB_GC_PRESSURE_IDLE_SECONDS", "15"},
-        /* Selective QoS keeps render and FMOD threads on P-cores (interactive), simulation, cloth,
-         * job-pool, streaming, and save-load workers at default, and background/unrecognized threads
-         * on E-cores (utility). */
+        /* Selective QoS keeps render and FMOD threads on P-cores (interactive), frame-critical
+         * workers (GXWorker, HavokWorker, SpCloth, CSCloth, CSChrThread) at initiated, job-pool,
+         * streaming, and save-load workers at default, and background/unrecognized threads on
+         * E-cores (utility). Adaptive Mach real-time scheduling (BB_RT_THREADS=1, active only when
+         * FrameStep is hooked) declares a time constraint for bb:GameMain and bb:VkRecorder. */
         {"BB_THREAD_QOS", "interactive"},
         {"BB_SELECTIVE_QOS", "1"},
         {"BB_FMOD_QOS", "interactive"},
+        {"BB_FRAME_WORKER_QOS", "initiated"},
         {"BB_WORKER_QOS", "default"},
         {"BB_BG_QOS", "utility"},
+        {"BB_RT_THREADS", "1"},
         {"BB_LATENCY_CRITICAL", "1"},
         /* Off on iOS: background draw-prep workers starve on 6-core iPhones while still adding
          * submission scan overhead on the GPU thread. */
