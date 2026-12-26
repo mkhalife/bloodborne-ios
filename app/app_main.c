@@ -325,6 +325,8 @@ static int start(const char *data_dir) {
          * headroom. */
         {"BB_VK_RECORD_THREAD", "1"}, {"BB_VK_RECORD_THREADS", "1"}, {"BB_HOIST_COPIES", "1"},
         {"BB_ASYNC_SUBMIT", "1"}, {"BB_METAL_FENCED_ORDERING", "0"},
+        /* Off on iOS until tessellation hoisting is verified in isolation on A20 Pro. */
+        {"BB_HOIST_TESS", "0"},
         /* Off on iOS: in-pass barriers and compute copies reduce A20 Pro GPU thread idle headroom
          * at 30 FPS. */
         {"BB_BARRIERS_IN_PASS", "0"}, {"BB_COPIES_AS_COMPUTE", "0"},
@@ -478,6 +480,7 @@ static int start(const char *data_dir) {
             {"rec_thread", "BB_VK_RECORD_THREAD", "(unset)"},
             {"rec_threads", "BB_VK_RECORD_THREADS", "(unset)"},
             {"hoist", "BB_HOIST_COPIES", "(unset)"},
+            {"hoist_tess", "BB_HOIST_TESS", "(unset)"},
             {"async_sub", "BB_ASYNC_SUBMIT", "(unset)"},
             {"rec_qos", "BB_RECORDER_QOS", "interactive"},
             {"rec_spin_us", "BB_RECORDER_SPIN_US", "(auto)"},
