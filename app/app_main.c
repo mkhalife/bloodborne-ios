@@ -35,6 +35,19 @@
 /* A test switch: set and not "0" or empty (devicectl keeps an app's earlier launch variables). */
 int app_switch_on(const char *name) { const char *v = getenv(name); return v && *v && *v != '0'; }
 
+struct env_switch { const char *label, *env, *fallback; };
+
+static void log_env_switches(const char *prefix, const struct env_switch *vars, size_t n) {
+    flockfile(stdout);
+    fputs(prefix, stdout);
+    for (size_t i = 0; i < n; ++i) {
+        const char *val = getenv(vars[i].env);
+        printf(" %s=%s", vars[i].label, val ? (*val ? val : "(empty)") : vars[i].fallback);
+    }
+    putchar('\n');
+    funlockfile(stdout);
+}
+
 int bb_probe_main(int argc, char **argv);
 int bb_patches_scaled_sizes(const char *settings, int render[2], int output[2]);
 void bb_ios_metal_test(unsigned mib); /* metal_test.m */
@@ -419,6 +432,27 @@ static int start(const char *data_dir) {
     } else {
         setenv("BB_VBLANK_HZ", "480", 0);
     }
+    if (app_diag_enabled()) {
+        /* Diagnostic setting only; kept outside defaults[] so normal launches skip it. */
+        setenv("BB_LONG_FRAMES", "60", 0);
+    }
+    /* Log active feature and diagnostic switches on every launch. */
+    {
+        static const struct env_switch cfg_vars[] = {
+            {"hoist_tess", "BB_HOIST_TESS", "0"},
+            {"tex_layer", "BB_TEX_LAYER", "0"},
+            {"tex_stats", "BB_TEX_LAYER_STATS", "0"},
+            {"tess_diag", "BB_TESS_DIAG", "0"},
+            {"prefetch_nop", "BB_NATIVE_PREFETCH_NOP", "1"},
+            {"render_boundary", "BB_RENDER_BOUNDARY", "off"},
+            {"fenced", "BB_METAL_FENCED_ORDERING", "0"},
+            {"rt_threads", "BB_RT_THREADS", "0"},
+            {"rec_spin", "BB_RECORDER_SPIN_US", "20"},
+            {"bind_spin", "BB_BIND_SPIN_US", "100"},
+            {"long_frames", "BB_LONG_FRAMES", "0"},
+        };
+        log_env_switches("iOS config:", cfg_vars, sizeof(cfg_vars) / sizeof(cfg_vars[0]));
+    }
 #ifdef BB_IOS_IN_LAUNCHER
     bb_ios_install_audio_bg_observers();
     bb_ios_set_display_hz(resolve_display_hz(eff_target_fps));
@@ -468,7 +502,7 @@ static int start(const char *data_dir) {
             snprintf(mtl_dir, sizeof(mtl_dir), "%s/metal-shadow", cache_dir);
             clear_cache_dir(mtl_dir);
         }
-        static const struct { const char *label, *env, *fallback; } test_vars[] = {
+        static const struct env_switch test_vars[] = {
             {"archive", "BB_METAL_ARCHIVE", "(unset)"},
             {"pool_piece", "BB_POOL_PIECE_MB", "(unset)"},
             {"pool_split", "BB_POOL_SPLIT", "(unset)"},
@@ -503,14 +537,7 @@ static int start(const char *data_dir) {
             {"mutex_norm", "BB_MUTEX_FAST_NORMAL", "(unset)"},
             {"job_wait", "BB_JOB_WAIT_BACKOFF", "(unset)"},
         };
-        flockfile(stdout);
-        fputs("iOS test:", stdout);
-        for (size_t i = 0; i < sizeof(test_vars) / sizeof(test_vars[0]); ++i) {
-            const char *val = getenv(test_vars[i].env);
-            printf(" %s=%s", test_vars[i].label, val ? val : test_vars[i].fallback);
-        }
-        putchar('\n');
-        funlockfile(stdout);
+        log_env_switches("iOS test:", test_vars, sizeof(test_vars) / sizeof(test_vars[0]));
     }
 #endif
 #ifndef BB_IOS_IN_LAUNCHER
@@ -528,11 +555,7 @@ static int start(const char *data_dir) {
 #endif
     printf("iOS PoC: Documents %s, recompiled library %s\n", documents,
            access(library, R_OK) ? "missing (interpreter only)" : library);
-    if (app_diag_enabled()) {
-        /* Diagnostic setting only; kept outside defaults[] so normal launches skip it. */
-        setenv("BB_LONG_FRAMES", "60", 0);
-        app_report_address_space();
-    }
+    if (app_diag_enabled()) app_report_address_space();
     if (app_switch_on("BB_IOS_GUARD_TEST")) app_guard_test();
     if (app_switch_on("BB_IOS_METAL_TEST")) bb_ios_metal_test((unsigned)strtoul(getenv("BB_IOS_METAL_TEST"), NULL, 10));
     if (app_switch_on("BB_IOS_FILE_TEST")) app_file_memory_test((unsigned)strtoul(getenv("BB_IOS_FILE_TEST"), NULL, 10));
