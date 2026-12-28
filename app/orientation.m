@@ -8,7 +8,9 @@
 #include <stdatomic.h>
 
 void runtime_audio_set_background(int muted);
+void bb_app_set_backgrounded(int bg);
 __attribute__((weak)) void bbgpu_flush_caches(void);
+__attribute__((weak)) void bb_tex_layer_retry_pending_uploads(void);
 
 /* Empty CADisplayLink target providing a ProMotion preferredFrameRateRange hint. */
 @interface BBDisplayRateHint : NSObject
@@ -28,6 +30,7 @@ static id display_rate_activate_obs;
 
 static id audio_bg_enter_obs;
 static id audio_bg_leave_obs;
+static id audio_bg_activate_obs;
 
 /* Flush unwritten Metal binary archive entries off the main thread when backgrounded.
  * A serial queue ensures rapid background transitions queue a follow-up flush rather than
@@ -71,6 +74,7 @@ void bb_ios_install_audio_bg_observers(void) {
                      queue:NSOperationQueue.mainQueue
                 usingBlock:^(NSNotification *note) {
                     (void)note;
+                    bb_app_set_backgrounded(1);
                     runtime_audio_set_background(1);
                     schedule_bg_cache_flush();
                 }];
@@ -80,7 +84,21 @@ void bb_ios_install_audio_bg_observers(void) {
                      queue:NSOperationQueue.mainQueue
                 usingBlock:^(NSNotification *note) {
                     (void)note;
+                    bb_app_set_backgrounded(0);
                     runtime_audio_set_background(0);
+                    if (bb_tex_layer_retry_pending_uploads) {
+                        bb_tex_layer_retry_pending_uploads();
+                    }
+                }];
+    audio_bg_activate_obs = [NSNotificationCenter.defaultCenter
+        addObserverForName:UISceneDidActivateNotification
+                    object:nil
+                     queue:NSOperationQueue.mainQueue
+                usingBlock:^(NSNotification *note) {
+                    (void)note;
+                    if (bb_tex_layer_retry_pending_uploads) {
+                        bb_tex_layer_retry_pending_uploads();
+                    }
                 }];
 }
 
@@ -108,11 +126,16 @@ void bb_ios_set_display_hz(int hz) {
     CADisplayLink *link = [CADisplayLink displayLinkWithTarget:display_rate_target selector:@selector(tick:)];
     float lo = 30.0f, hi = 60.0f, pref = 30.0f;
     if (hz <= 30) {
+        // 30 Hz divides 60 Hz evenly; capping at 60 avoids unnecessary 120 Hz ramp-up.
         lo = 30.0f; hi = 60.0f; pref = 30.0f;
     } else if (hz <= 40) {
+        // 40 Hz divides 120 Hz evenly (3x) and does NOT divide 60 Hz (1.5x), so ProMotion must
+        // allow 120 Hz for stutter-free 25.0 ms frame spacing.
         lo = 40.0f; hi = 120.0f; pref = 40.0f;
     } else if (hz <= 60) {
-        lo = 60.0f; hi = 60.0f; pref = 60.0f;
+        // Prefer 60 Hz steady state while allowing a 120 Hz (8.3 ms) slot to recover on a slipped
+        // frame instead of dropping to 33.3 ms.
+        lo = 60.0f; hi = 120.0f; pref = 60.0f;
     } else {
         lo = (float)hz; hi = 120.0f; pref = (float)hz;
     }

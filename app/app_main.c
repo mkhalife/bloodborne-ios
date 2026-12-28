@@ -338,8 +338,16 @@ static int start(const char *data_dir) {
          * headroom. */
         {"BB_VK_RECORD_THREAD", "1"}, {"BB_VK_RECORD_THREADS", "1"}, {"BB_HOIST_COPIES", "1"},
         {"BB_ASYNC_SUBMIT", "1"}, {"BB_METAL_FENCED_ORDERING", "0"},
-        /* Off on iOS until tessellation hoisting is verified in isolation on A20 Pro. */
-        {"BB_HOIST_TESS", "0"},
+        /* Default-on iOS pipeline settings (environment overrides still win via setenv(..., 0)).
+         * BB_HOIST_TESS=1 keeps tessellated passes batched; BB_TEX_LAYER=native uploads eligible
+         * immutable 2D textures directly to MTLStorageModePrivate; BB_RENDER_BOUNDARY=bypass skips
+         * redundant VS/PS resource PM4 loops. Diagnostic stats stay off by default. */
+        {"BB_HOIST_TESS", "1"},
+        {"BB_TEX_LAYER", "native"},
+        {"BB_RENDER_BOUNDARY", "bypass"},
+        {"BB_TEX_LAYER_STATS", "0"},
+        {"BB_TESS_DIAG", "0"},
+        {"BB_RENDER_BOUNDARY_STATS", "0"},
         /* Off on iOS: in-pass barriers and compute copies reduce A20 Pro GPU thread idle headroom
          * at 30 FPS. */
         {"BB_BARRIERS_IN_PASS", "0"}, {"BB_COPIES_AS_COMPUTE", "0"},
@@ -439,19 +447,32 @@ static int start(const char *data_dir) {
     /* Log active feature and diagnostic switches on every launch. */
     {
         static const struct env_switch cfg_vars[] = {
-            {"hoist_tess", "BB_HOIST_TESS", "0"},
-            {"tex_layer", "BB_TEX_LAYER", "0"},
+            {"hoist_tess", "BB_HOIST_TESS", "1"},
+            {"tex_layer", "BB_TEX_LAYER", "native"},
             {"tex_stats", "BB_TEX_LAYER_STATS", "0"},
             {"tess_diag", "BB_TESS_DIAG", "0"},
             {"prefetch_nop", "BB_NATIVE_PREFETCH_NOP", "1"},
-            {"render_boundary", "BB_RENDER_BOUNDARY", "off"},
+            {"render_boundary", "BB_RENDER_BOUNDARY", "bypass"},
+            {"rb_stats", "BB_RENDER_BOUNDARY_STATS", "0"},
             {"fenced", "BB_METAL_FENCED_ORDERING", "0"},
-            {"rt_threads", "BB_RT_THREADS", "0"},
+            {"rt_threads", "BB_RT_THREADS", "1"},
+            {"display_hz", "BB_DISPLAY_HZ", "auto"},
             {"rec_spin", "BB_RECORDER_SPIN_US", "20"},
             {"bind_spin", "BB_BIND_SPIN_US", "100"},
             {"long_frames", "BB_LONG_FRAMES", "0"},
         };
         log_env_switches("iOS config:", cfg_vars, sizeof(cfg_vars) / sizeof(cfg_vars[0]));
+    }
+    {
+        const char *fc = getenv("BB_FREE_CHECK");
+        const char *hs = getenv("BB_HEAP_SITES");
+        const int fc_on = fc && fc[0] == '1';
+        const int hs_on = hs && hs[0] == '1';
+        if (fc_on || hs_on) {
+            printf("iOS PoC: WARNING: heavy heap diagnostic enabled (BB_FREE_CHECK=%s BB_HEAP_SITES=%s); "
+                   "disable crash diagnostics or clear extra env vars for normal play\n",
+                   fc_on ? fc : "0", hs_on ? hs : "0");
+        }
     }
 #ifdef BB_IOS_IN_LAUNCHER
     bb_ios_install_audio_bg_observers();
@@ -530,7 +551,7 @@ static int start(const char *data_dir) {
             {"worker_qos", "BB_WORKER_QOS", "(unset)"},
             {"havok_qos", "BB_HAVOK_QOS", "(unset)"},
             {"bg_qos", "BB_BG_QOS", "(unset)"},
-            {"rt_threads", "BB_RT_THREADS", "0"},
+            {"rt_threads", "BB_RT_THREADS", "1"},
             {"thermal_step", "BB_THERMAL_STEP_DOWN", "0"},
             {"lat_crit", "BB_LATENCY_CRITICAL", "(unset)"},
             {"ncpu", "BB_GUEST_NCPU", "(unset)"},
