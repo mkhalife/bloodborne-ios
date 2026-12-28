@@ -341,10 +341,14 @@ static int start(const char *data_dir) {
         /* Default-on iOS pipeline settings (environment overrides still win via setenv(..., 0)).
          * BB_HOIST_TESS=1 keeps tessellated passes batched; BB_TEX_LAYER=native uploads eligible
          * immutable 2D textures directly to MTLStorageModePrivate; BB_RENDER_BOUNDARY=bypass skips
-         * redundant VS/PS resource PM4 loops. Diagnostic stats stay off by default. */
+         * redundant VS/PS resource PM4 loops; BB_NATIVE_SURFACE_OPS/HAVOK/FMOD replace hot guest
+         * routines with hash-verified native paths. Diagnostic stats stay off by default. */
         {"BB_HOIST_TESS", "1"},
         {"BB_TEX_LAYER", "native"},
         {"BB_RENDER_BOUNDARY", "bypass"},
+        {"BB_NATIVE_SURFACE_OPS", "1"},
+        {"BB_NATIVE_HAVOK", "1"},
+        {"BB_NATIVE_FMOD", "1"},
         {"BB_TEX_LAYER_STATS", "0"},
         {"BB_TESS_DIAG", "0"},
         {"BB_RENDER_BOUNDARY_STATS", "0"},
@@ -454,6 +458,9 @@ static int start(const char *data_dir) {
             {"prefetch_nop", "BB_NATIVE_PREFETCH_NOP", "1"},
             {"render_boundary", "BB_RENDER_BOUNDARY", "bypass"},
             {"rb_stats", "BB_RENDER_BOUNDARY_STATS", "0"},
+            {"surface_ops", "BB_NATIVE_SURFACE_OPS", "1"},
+            {"havok_native", "BB_NATIVE_HAVOK", "1"},
+            {"fmod_native", "BB_NATIVE_FMOD", "1"},
             {"fenced", "BB_METAL_FENCED_ORDERING", "0"},
             {"rt_threads", "BB_RT_THREADS", "1"},
             {"display_hz", "BB_DISPLAY_HZ", "auto"},
