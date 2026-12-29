@@ -340,14 +340,16 @@ static int start(const char *data_dir) {
         {"BB_ASYNC_SUBMIT", "1"}, {"BB_METAL_FENCED_ORDERING", "0"},
         /* Default-on iOS pipeline settings (environment overrides still win via setenv(..., 0)).
          * BB_HOIST_TESS=1 keeps tessellated passes batched; BB_TEX_LAYER=native uploads eligible
-         * immutable 2D textures directly to MTLStorageModePrivate; BB_RENDER_BOUNDARY=bypass skips
-         * redundant VS/PS resource PM4 loops; BB_NATIVE_SURFACE_OPS/HAVOK/FMOD replace hot guest
-         * routines with hash-verified native paths. Diagnostic stats stay off by default. */
+         * immutable 2D textures directly to MTLStorageModePrivate; BB_RENDER_BOUNDARY=direct skips
+         * guest PM4 encoding and GPU-thread PM4 decoding for matched draws;
+         * BB_NATIVE_SURFACE_OPS/HAVOK/SKEL/FMOD replace hot guest routines with hash-verified
+         * native paths. Diagnostic stats stay off by default. */
         {"BB_HOIST_TESS", "1"},
         {"BB_TEX_LAYER", "native"},
-        {"BB_RENDER_BOUNDARY", "bypass"},
+        {"BB_RENDER_BOUNDARY", "direct"},
         {"BB_NATIVE_SURFACE_OPS", "1"},
         {"BB_NATIVE_HAVOK", "1"},
+        {"BB_NATIVE_SKEL", "1"},
         {"BB_NATIVE_FMOD", "1"},
         {"BB_TEX_LAYER_STATS", "0"},
         {"BB_TESS_DIAG", "0"},
@@ -456,10 +458,11 @@ static int start(const char *data_dir) {
             {"tex_stats", "BB_TEX_LAYER_STATS", "0"},
             {"tess_diag", "BB_TESS_DIAG", "0"},
             {"prefetch_nop", "BB_NATIVE_PREFETCH_NOP", "1"},
-            {"render_boundary", "BB_RENDER_BOUNDARY", "bypass"},
+            {"render_boundary", "BB_RENDER_BOUNDARY", "direct"},
             {"rb_stats", "BB_RENDER_BOUNDARY_STATS", "0"},
             {"surface_ops", "BB_NATIVE_SURFACE_OPS", "1"},
             {"havok_native", "BB_NATIVE_HAVOK", "1"},
+            {"skel_native", "BB_NATIVE_SKEL", "1"},
             {"fmod_native", "BB_NATIVE_FMOD", "1"},
             {"fenced", "BB_METAL_FENCED_ORDERING", "0"},
             {"rt_threads", "BB_RT_THREADS", "1"},
