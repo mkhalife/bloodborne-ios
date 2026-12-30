@@ -6,6 +6,9 @@
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
 #include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 void runtime_audio_set_background(int muted);
 void bb_app_set_backgrounded(int bg);
@@ -31,6 +34,31 @@ static id display_rate_activate_obs;
 static id audio_bg_enter_obs;
 static id audio_bg_leave_obs;
 static id audio_bg_activate_obs;
+
+/* Opt-in BB_IOS_KEEP_AWAKE=1 keeps the screen awake (idleTimerDisabled=YES) on the launcher
+ * or in-game so overnight device runs never sleep. Complete no-op when unset or not "1". */
+__attribute__((constructor)) static void install_keep_awake_observer(void) {
+    const char *env = getenv("BB_IOS_KEEP_AWAKE");
+    if (!env || strcmp(env, "1") != 0) return;
+    static BOOL logged = NO;
+    void (^apply)(NSNotification *) = ^(NSNotification *note) {
+        (void)note;
+        UIApplication.sharedApplication.idleTimerDisabled = YES;
+        if (!logged) {
+            logged = YES;
+            printf("iOS PoC: keep-awake enabled (idleTimerDisabled=YES)\n");
+            fflush(stdout);
+        }
+    };
+    [NSNotificationCenter.defaultCenter addObserverForName:UISceneDidActivateNotification
+                                                    object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:apply];
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                    object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:apply];
+}
 
 /* Flush unwritten Metal binary archive entries off the main thread when backgrounded.
  * A serial queue ensures rapid background transitions queue a follow-up flush rather than
