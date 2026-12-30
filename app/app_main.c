@@ -469,6 +469,12 @@ static int start(const char *data_dir) {
             {"display_hz", "BB_DISPLAY_HZ", "auto"},
             {"rec_spin", "BB_RECORDER_SPIN_US", "20"},
             {"bind_spin", "BB_BIND_SPIN_US", "100"},
+            {"honest_flush_us", "BB_HONEST_FLUSH_US", "2000"},
+            {"honest_idle_us", "BB_HONEST_IDLE_MIN_US", "0"},
+            {"submit_ahead", "BB_SUBMIT_AHEAD", "0"},
+            {"honest_flips", "BB_HONEST_FLIPS", "1"},
+            {"aniso", "BB_ANISO", "4"},
+            {"pacer_spin_us", "BB_PACER_SPIN_US", "500"},
             {"long_frames", "BB_LONG_FRAMES", "0"},
         };
         log_env_switches("iOS config:", cfg_vars, sizeof(cfg_vars) / sizeof(cfg_vars[0]));
