@@ -1,5 +1,6 @@
 /* Address space probes, room reports, memory/guard tests, and periodic thread monitor. */
 #include "app_internal.h"
+#include "../runtime/src/platform.h"
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -232,6 +233,64 @@ static int addrmon_region_cb(vm_address_t at, vm_size_t size,
     return 1;
 }
 
+typedef struct {
+    BbThreadTime *threads;
+    int count, capacity;
+    uint64_t at;
+} CpuSnapshot;
+
+/* bb_list_threads releases every Mach right even when the buffer fills. */
+static void sample_cpu(CpuSnapshot *sample) {
+    for (;;) {
+        if (!sample->capacity || sample->count == sample->capacity) {
+            int capacity = sample->capacity ? sample->capacity * 2 : 256;
+            BbThreadTime *threads = realloc(sample->threads, capacity * sizeof(*threads));
+            if (!threads) { sample->count = 0; return; }
+            sample->threads = threads;
+            sample->capacity = capacity;
+        }
+        sample->count = bb_list_threads(sample->threads, sample->capacity);
+        sample->at = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+        if (sample->count < sample->capacity) return;
+    }
+}
+
+static void report_family_cpu(const CpuSnapshot *prev, const CpuSnapshot *now) {
+    static const char *const families[] = {
+        "bb:GameMain", "GXWorker", "HavokWorker", "CSChrThread", "EzWorkPool",
+        "GXRenderThread", "GpuCommandProcessor", "bb:VkRecorder", "FMOD",
+        "CSClothThread", "MOMainThread", "Other"
+    };
+    enum { family_count = sizeof(families) / sizeof(families[0]) };
+    uint64_t cpu[family_count] = {0};
+    if (!prev->count || !now->count || now->at <= prev->at) return;
+    const uint64_t elapsed = now->at - prev->at;
+    for (int i = 0; i < now->count; ++i) {
+        const BbThreadTime *t = &now->threads[i];
+        uint64_t delta = t->cpu_ns; /* A thread created during this window. */
+        for (int j = 0; j < prev->count; ++j) {
+            if (prev->threads[j].id != t->id) continue;
+            uint64_t before = prev->threads[j].cpu_ns;
+            delta = delta >= before ? delta - before : 0;
+            break;
+        }
+        /* Names may have a subsystem prefix or a numbered worker suffix. */
+        int family = 0;
+        while (family < family_count - 1 && !strstr(t->name, families[family])) ++family;
+        cpu[family] += delta > elapsed ? elapsed : delta;
+    }
+    char line[family_count * 48] = "fam_cpu:";
+    size_t used = strlen(line);
+    for (int i = 0; i < family_count; ++i) {
+        double percent = 100.0 * cpu[i] / elapsed;
+        if (percent < 0.5) continue;
+        int n = snprintf(line + used, sizeof(line) - used, " %s=%.1f%%", families[i], percent);
+        if (n < 0 || (size_t)n >= sizeof(line) - used) break;
+        used += (size_t)n;
+    }
+    puts(line);
+}
+
 /* Periodically reports the address space in use outside the game's ranges, by memory tag,
  * the largest free gap, and busiest threads. Runs at background QoS (E-cores) so it never
  * preempts frame threads. Interval: BB_ADDRMON_SEC (0 disables; default 30s). */
@@ -243,8 +302,30 @@ void *app_address_space_report(void *unused) {
     const char *env = getenv("BB_ADDRMON_SEC");
     if (env && *env) interval = atoi(env);
     if (interval <= 0) return NULL;
+    CpuSnapshot snapshots[2] = {0};
+    int current = 0;
+    sample_cpu(&snapshots[current]);
+    const uint64_t second = 1000000000;
+    uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    uint64_t cpu_due = start + 5 * second, vm_due = start + interval * second;
     for (;;) {
-        sleep((unsigned)interval);
+        uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+        uint64_t due = cpu_due < vm_due ? cpu_due : vm_due;
+        if (now < due) {
+            uint64_t delay = due - now;
+            struct timespec ts = { (time_t)(delay / second), (long)(delay % second) };
+            nanosleep(&ts, NULL);
+            continue;
+        }
+        if (now >= cpu_due) {
+            sample_cpu(&snapshots[current ^ 1]);
+            report_family_cpu(&snapshots[current], &snapshots[current ^ 1]);
+            current ^= 1;
+            cpu_due = now + 5 * second;
+            fflush(stdout);
+        }
+        if (now < vm_due) continue;
+        vm_due = now + interval * second;
         AddrMonCtx ctx;
         memset(&ctx, 0, sizeof(ctx));
         ctx.previous_end = UINT64_C(0x100000000);
