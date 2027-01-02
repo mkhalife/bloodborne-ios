@@ -127,8 +127,8 @@ static void *run_game(void *unused) {
 void bb_ios_screen_pixels(int *width, int *height); /* orientation.m */
 int bb_ios_is_large_display(void);                  /* orientation.m */
 /* The game's output on the iPhone: the launcher's choice (bbport.ini output_res and
- * aspect_ratio, its Graphics page), 360..1440 lines tall (default 540 until higher resolutions are
- * verified on-device), at the screen's own ratio for auto (e.g. unfolded Duo 1.43:1 -> 772x540),
+ * aspect_ratio, its Graphics page), 360..1440 lines tall (1080 offered on 11+ GiB devices,
+ * fallback 540 when unset), at the screen's own ratio for auto (e.g. unfolded Duo 1.43:1 -> 772x540),
  * else at the chosen ratio. bbport.ini gets that output, so the camera and the HUD follow it (the
  * launcher writes the file again at every Play). OUT: "WxH". */
 static void ios_output(const char *config, char *out, size_t out_size) {
@@ -369,6 +369,7 @@ static int start(const char *data_dir) {
         {"BB_POOL_SPLIT", "0"},
         {"BB_POOL_OVERLAP_MB", "64"},
         {"BB_POOL_PIECE_MB", "64"},
+        {"BB_POOL_MAX_MERGE_MB", "512"},
         {"BB_POOL_IDLE_SECONDS", "30"},
         {"BB_POOL_IDLE_FLOOR_MB", "1536"},
         /* Wait 10 s before pressure eviction so old-area textures reclaim promptly without
@@ -543,6 +544,7 @@ static int start(const char *data_dir) {
         static const struct env_switch test_vars[] = {
             {"archive", "BB_METAL_ARCHIVE", "(unset)"},
             {"pool_piece", "BB_POOL_PIECE_MB", "(unset)"},
+            {"pool_max_merge", "BB_POOL_MAX_MERGE_MB", "(unset)"},
             {"pool_split", "BB_POOL_SPLIT", "(unset)"},
             {"fenced", "BB_METAL_FENCED_ORDERING", "(unset)"},
             {"barriers", "BB_BARRIERS_IN_PASS", "(unset)"},
