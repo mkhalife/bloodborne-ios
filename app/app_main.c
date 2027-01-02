@@ -375,7 +375,7 @@ static int start(const char *data_dir) {
          * thrashing during quick camera pans. */
         {"BB_GC_PRESSURE_IDLE_SECONDS", "10"},
         {"BB_PACER_SPIN_US", "200"},
-        {"BB_HONEST_FLUSH_US", "4000"},
+        {"BB_HONEST_FLUSH_US", "2000"},
         {"BB_HONEST_IDLE_MIN_US", "0"},
         {"BB_SUBMIT_AHEAD", "0"},
         {"BB_THERMAL_STEP_DOWN", "0"},
@@ -470,7 +470,7 @@ static int start(const char *data_dir) {
             {"display_hz", "BB_DISPLAY_HZ", "auto"},
             {"rec_spin", "BB_RECORDER_SPIN_US", "20"},
             {"bind_spin", "BB_BIND_SPIN_US", "100"},
-            {"honest_flush_us", "BB_HONEST_FLUSH_US", "4000"},
+            {"honest_flush_us", "BB_HONEST_FLUSH_US", "2000"},
             {"honest_idle_us", "BB_HONEST_IDLE_MIN_US", "0"},
             {"submit_ahead", "BB_SUBMIT_AHEAD", "0"},
             {"honest_flips", "BB_HONEST_FLIPS", "1"},
