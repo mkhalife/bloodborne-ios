@@ -12,6 +12,7 @@
 
 void runtime_audio_set_background(int muted);
 void bb_app_set_backgrounded(int bg);
+void bb_app_wake_foreground(void);
 __attribute__((weak)) void bbgpu_flush_caches(void);
 __attribute__((weak)) void bb_tex_layer_retry_pending_uploads(void);
 
@@ -34,6 +35,7 @@ static id display_rate_activate_obs;
 static id audio_bg_enter_obs;
 static id audio_bg_leave_obs;
 static id audio_bg_activate_obs;
+static id app_terminate_obs;
 
 /* Opt-in BB_IOS_KEEP_AWAKE=1 keeps the screen awake (idleTimerDisabled=YES) on the launcher
  * or in-game so overnight device runs never sleep. Complete no-op when unset or not "1". */
@@ -112,8 +114,8 @@ void bb_ios_install_audio_bg_observers(void) {
                      queue:NSOperationQueue.mainQueue
                 usingBlock:^(NSNotification *note) {
                     (void)note;
-                    bb_app_set_backgrounded(0);
                     runtime_audio_set_background(0);
+                    bb_app_set_backgrounded(0);
                     if (bb_tex_layer_retry_pending_uploads) {
                         bb_tex_layer_retry_pending_uploads();
                     }
@@ -127,6 +129,15 @@ void bb_ios_install_audio_bg_observers(void) {
                     if (bb_tex_layer_retry_pending_uploads) {
                         bb_tex_layer_retry_pending_uploads();
                     }
+                }];
+    app_terminate_obs = [NSNotificationCenter.defaultCenter
+        addObserverForName:UIApplicationWillTerminateNotification
+                    object:nil
+                     queue:NSOperationQueue.mainQueue
+                usingBlock:^(NSNotification *note) {
+                    (void)note;
+                    runtime_audio_set_background(0);
+                    bb_app_wake_foreground();
                 }];
 }
 

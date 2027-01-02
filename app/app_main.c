@@ -362,21 +362,24 @@ static int start(const char *data_dir) {
         {"BB_MRT_CONSTANTS", "1"},
         {"BB_GPU_USER_DIR", user_dir}, {"BB_CONFIG", config},
         {"BB_UI_SCALE", "1.75"},
-        /* 128 MiB PoolPieces (backed by the RW alias under extended-virtual-addressing) bound
-         * Metal guest-pool memory across multi-zone play with fewer declared device-address
-         * buffers per encoder than 64 MiB pieces. BB_POOL_BUDGET_MB is set below based on
-         * physical RAM (3840 MiB on >=11 GiB devices, 3072 MiB otherwise).
+        /* 64 MiB PoolPieces (backed by the RW alias under extended-virtual-addressing) halve
+         * per-piece page-wiring bursts and double idle-eviction granularity across zone changes.
+         * BB_POOL_BUDGET_MB and BB_GC_BUDGET_CAP_MB are set below based on physical RAM.
          * BB_POOL_OVERLAP_MB=64 serves as the split-window overlap fallback. */
         {"BB_POOL_SPLIT", "0"},
         {"BB_POOL_OVERLAP_MB", "64"},
-        {"BB_POOL_PIECE_MB", "128"},
-        /* Texture GC cap placing idle/pressure/critical thresholds at 5,376/6,528/7,296 MiB:
-         * above the pre-PoolPieces ~6.6 GiB working set (with BB_POOL_BUDGET_MB=3072, v9 peaked
-         * at 5,010 MiB) and below iOS's ~8 GiB entitled limit. */
-        {"BB_GC_BUDGET_CAP_MB", "7680"},
-        /* Wait 15 s (default 5 s) before pressure eviction so old-area textures reclaim promptly
-         * without thrashing during quick camera pans. */
-        {"BB_GC_PRESSURE_IDLE_SECONDS", "15"},
+        {"BB_POOL_PIECE_MB", "64"},
+        {"BB_POOL_IDLE_SECONDS", "30"},
+        {"BB_POOL_IDLE_FLOOR_MB", "1536"},
+        /* Wait 10 s before pressure eviction so old-area textures reclaim promptly without
+         * thrashing during quick camera pans. */
+        {"BB_GC_PRESSURE_IDLE_SECONDS", "10"},
+        {"BB_PACER_SPIN_US", "200"},
+        {"BB_HONEST_FLUSH_US", "4000"},
+        {"BB_HONEST_IDLE_MIN_US", "0"},
+        {"BB_SUBMIT_AHEAD", "0"},
+        {"BB_THERMAL_STEP_DOWN", "0"},
+        {"BB_DIRECT_COMPUTE", "0"},
         /* Selective QoS keeps render and FMOD threads on P-cores (interactive), frame-critical
          * workers (GXWorker, HavokWorker, SpCloth, CSCloth, CSChrThread) at initiated, job-pool,
          * streaming, and save-load workers at default, and background/unrecognized threads on
@@ -414,17 +417,15 @@ static int start(const char *data_dir) {
 #endif
     };
     for (size_t i = 0; i < sizeof(defaults) / sizeof(*defaults); ++i) setenv(defaults[i][0], defaults[i][1], 0);
-    /* 3840 MiB on >=11 GiB devices with >=7 GiB process memory headroom avoids the mid-play
-     * 512 MiB PoolPieces eviction and re-import hitches seen at 3072 MiB (where v9 peaked at
-     * 5,010 MiB; adding 768 MiB yields ~5.8 GiB, which may pass the 5,376 MiB 70% idle-eviction
-     * trigger but stays below the 6,528 MiB pressure mark and ~8 GiB entitled limit). Keep
-     * 3072 MiB on smaller-RAM or unentitled builds so they stay clear of critical texture GC. */
+    /* Calibrate PoolPieces hard budget and Texture GC cap to physical RAM so soft idle
+     * eviction trims steady state toward 1536 MiB and texture GC reclaims before VM compression. */
     uint64_t phys_mem = 0;
     size_t phys_sz = sizeof(phys_mem);
     const int has_11gib = sysctlbyname("hw.memsize", &phys_mem, &phys_sz, NULL, 0) == 0 &&
                           phys_sz == sizeof(phys_mem) && phys_mem >= (11ULL << 30) &&
                           os_proc_available_memory() >= (7ULL << 30);
-    setenv("BB_POOL_BUDGET_MB", has_11gib ? "3840" : "3072", 0);
+    setenv("BB_POOL_BUDGET_MB", has_11gib ? "3584" : "2816", 0);
+    setenv("BB_GC_BUDGET_CAP_MB", has_11gib ? "4096" : "3584", 0);
     /* Native 30 FPS and <=30 FPS limited modes sleep on 60 Hz vblanks. Limited 31..120 FPS modes
      * use 120 Hz (lim_fps > 0 keeps immediate flips active in PresentThread). Unlimited 60/90/uncap
      * modes and limits above 120 stay at 480 Hz so PresentThread remains uncapped and flips
@@ -469,12 +470,12 @@ static int start(const char *data_dir) {
             {"display_hz", "BB_DISPLAY_HZ", "auto"},
             {"rec_spin", "BB_RECORDER_SPIN_US", "20"},
             {"bind_spin", "BB_BIND_SPIN_US", "100"},
-            {"honest_flush_us", "BB_HONEST_FLUSH_US", "2000"},
+            {"honest_flush_us", "BB_HONEST_FLUSH_US", "4000"},
             {"honest_idle_us", "BB_HONEST_IDLE_MIN_US", "0"},
             {"submit_ahead", "BB_SUBMIT_AHEAD", "0"},
             {"honest_flips", "BB_HONEST_FLIPS", "1"},
             {"aniso", "BB_ANISO", "4"},
-            {"pacer_spin_us", "BB_PACER_SPIN_US", "500"},
+            {"pacer_spin_us", "BB_PACER_SPIN_US", "200"},
             {"long_frames", "BB_LONG_FRAMES", "0"},
         };
         log_env_switches("iOS config:", cfg_vars, sizeof(cfg_vars) / sizeof(cfg_vars[0]));
